@@ -125,8 +125,10 @@ bool getAimOrientation(float &yaw, float &pitch);
 bool projectAim(int eye, float &x, float &y);
 
 /**
- * The direction between two unit vectors (Y up) at a progress from 0 to 1,
- * easing in and out. It turns the short way around and never rolls.
+ * Where to show a video that moves between two directions (unit vectors, Y up),
+ * at a progress from 0 to 1. It turns the short way around and never rolls.
+ * The "xr_video_motion" configuration key selects the motion: "linear" (default)
+ * has a constant speed, "ease" eases in and out, "none" stays at the start.
  */
 Math::Vector3d tweenDirection(const Math::Vector3d &start, const Math::Vector3d &end, float progress);
 

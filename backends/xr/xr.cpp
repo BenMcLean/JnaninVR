@@ -25,6 +25,7 @@
 
 #ifdef USE_JNANINVR
 
+#include "common/config-manager.h"
 #include "common/debug.h"
 #include "common/events.h"
 #include "common/str.h"
@@ -386,8 +387,13 @@ bool getAimOrientation(float &yaw, float &pitch) {
 }
 
 Math::Vector3d tweenDirection(const Math::Vector3d &start, const Math::Vector3d &end, float progress) {
-	const float t = CLIP(progress, 0.0f, 1.0f);
-	const float eased = t * t * (3.0f - 2.0f * t);
+	const Common::String motion = ConfMan.hasKey("xr_video_motion") ? ConfMan.get("xr_video_motion") : Common::String();
+	if (motion == "none")
+		return start;
+
+	float t = CLIP(progress, 0.0f, 1.0f);
+	if (motion == "ease")
+		t = t * t * (3.0f - 2.0f * t);
 
 	// Yaw and pitch change separately, to keep the horizon level
 	const float startYaw = atan2f(start.x(), start.z());
@@ -400,8 +406,8 @@ Math::Vector3d tweenDirection(const Math::Vector3d &start, const Math::Vector3d 
 	const float startPitch = asinf(CLIP<float>(start.y(), -1.0f, 1.0f));
 	const float endPitch = asinf(CLIP<float>(end.y(), -1.0f, 1.0f));
 
-	const float yaw = startYaw + turn * eased;
-	const float pitch = startPitch + (endPitch - startPitch) * eased;
+	const float yaw = startYaw + turn * t;
+	const float pitch = startPitch + (endPitch - startPitch) * t;
 
 	return Math::Vector3d(cosf(pitch) * sinf(yaw), sinf(pitch), cosf(pitch) * cosf(yaw));
 }

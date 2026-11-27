@@ -1359,7 +1359,7 @@ void Myst3Engine::playSimpleMovie(uint16 id, bool fullframe, bool refreshAmbient
 #ifdef USE_JNANINVR
 		// Movies only slide when there is a panorama for them to end in
 		if (fullframe && _xrWorldMovie)
-			movie.setWorldPlacement(_xrMovieFov, _state->getViewType() == kCube);
+			_xrMovieTurn = movie.setWorldPlacement(_xrMovieFov, _state->getViewType() == kCube);
 #endif
 		movie.update();
 

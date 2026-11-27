@@ -36,6 +36,7 @@
 
 #include "math/glmath.h"
 #include "math/matrix4.h"
+#include "math/utils.h"
 
 namespace Myst3 {
 
@@ -135,6 +136,7 @@ bool Myst3Engine::beginXRMovie(bool changesNode) {
 		_xrWorldMovie = true;
 		_xrMovieFov = _state->getLookAtFOV();
 		_xrKeepBackdrop = changesNode;
+		_xrMovieTurn = 0.0f;
 	} else {
 		// Otherwise show them in the theatre, together with the flat node they come from
 		_xrTheater = true;
@@ -142,7 +144,7 @@ bool Myst3Engine::beginXRMovie(bool changesNode) {
 	return true;
 }
 
-void Movie::setWorldPlacement(float fov, bool slide) {
+float Movie::setWorldPlacement(float fov, bool slide) {
 	static const float scale = 50.0f;
 
 	Math::Vector3d direction = _startDirection;
@@ -168,14 +170,17 @@ void Movie::setWorldPlacement(float fov, bool slide) {
 
 	_is3D = true;
 	_force2d = false;
+
+	const Math::Vector3d finish = XR::tweenDirection(_startDirection, _endDirection, 1.0f);
+	return Math::rad2deg(atan2f(_endDirection.x(), _endDirection.z()) - atan2f(finish.x(), finish.z()));
 }
 
 void Myst3Engine::endXRMovie() {
 	if (_state->getViewType() == kCube) {
-		// A movie in the panorama already moved to where it ends, so the world stays put.
-		// After the theatre, put the end of the movie where the user is looking.
+		// Keep the end of a panorama movie where its video finished.
+		// After the theatre, put it where the user is looking.
 		if (_xrWorldMovie)
-			_scene->xrAlignWorld(_state->getLookAtHeading());
+			_scene->xrAlignWorld(_state->getLookAtHeading() - _xrMovieTurn);
 		else
 			_scene->xrAlignToGaze();
 	}

@@ -53,9 +53,10 @@ public:
 #ifdef USE_JNANINVR
 	/**
 	 * Show the movie in the panorama, at the specified horizontal field of view. It is
-	 * where the movie starts, or slides towards where it ends as the video plays.
+	 * where the movie starts, or may slide towards where it ends as the video plays.
+	 * Returns the heading from where a sliding video finishes to where the movie ends.
 	 */
-	void setWorldPlacement(float fov, bool slide);
+	float setWorldPlacement(float fov, bool slide);
 #endif
 	void setForceOpaque(bool b) { _forceOpaque = b; }
 	void setStartFrame(int32 v);

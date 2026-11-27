@@ -254,6 +254,8 @@ private:
 	/** A movie is playing inside the panorama */
 	bool _xrWorldMovie = false;
 	float _xrMovieFov = 65.0f;
+	/** How far the world has to turn when the movie ends, to meet the video */
+	float _xrMovieTurn = 0.0f;
 
 	/** The node being left stays visible around the movie, instead of being deleted */
 	Node *_xrBackdrop = nullptr;

@@ -14,6 +14,18 @@ configures the tree; later ones only recompile what changed.
 | `./vr.sh run -d1`      | Build and launch with XR debug messages    |
 | `./vr.sh build`        | Build only                                 |
 
+## Video motion
+
+In Myst III, a video playing inside a panorama can move from where it starts to
+where it ends. Set `xr_video_motion` in `scummvm.ini`, under `[scummvm]` or a
+game's section, while ScummVM is closed:
+
+| Value    | Effect                                                   |
+|----------|----------------------------------------------------------|
+| `linear` | Move at a constant speed (default)                       |
+| `ease`   | Move, speeding up and slowing down                       |
+| `none`   | Stay put; the world turns to meet the video when it ends |
+
 ## Requirements
 
 - SteamVR, set as the active OpenXR runtime
