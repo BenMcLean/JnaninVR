@@ -26,6 +26,20 @@ game's section, while ScummVM is closed:
 | `ease`   | Move, speeding up and slowing down                       |
 | `none`   | Stay put; the world turns to meet the video when it ends |
 
+## Getting upstream ScummVM changes
+
+About once a week, and shortly before a release:
+
+    ./sync-upstream.sh
+
+This adds the `upstream` remote if it is missing, merges `upstream/master` into
+the current branch and builds it. The merge is left uncommitted: test it, then
+run `git commit && git push`, or `git merge --abort` to drop it.
+
+After pushing, run the "VR release" workflow by hand from the Actions tab to
+check the Linux and Windows builds without releasing anything. Android is not
+covered by it.
+
 ## Requirements
 
 - SteamVR, set as the active OpenXR runtime
