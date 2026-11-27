@@ -26,8 +26,11 @@
 #ifdef USE_OPENXR
 
 #include "common/array.h"
+#include "common/config-manager.h"
 #include "common/debug.h"
+#include "common/events.h"
 #include "common/str.h"
+#include "common/system.h"
 #include "common/textconsole.h"
 
 #include <math.h>
@@ -95,6 +98,17 @@ struct Session {
 		periodMs = 11;
 	}
 };
+
+/** The runtime asked us to exit: close the whole application. */
+void quitApplication() {
+	// Without the headset, a confirmation dialog or the launcher could not be seen
+	ConfMan.setBool("confirm_exit", false, Common::ConfigManager::kTransientDomain);
+	ConfMan.setBool("gui_return_to_launcher_at_exit", false, Common::ConfigManager::kTransientDomain);
+
+	Common::Event event;
+	event.type = Common::EVENT_QUIT;
+	g_system->getEventManager()->pushEvent(event);
+}
 
 template<class T>
 T xrStruct(XrStructureType type) {
@@ -486,6 +500,8 @@ bool OpenXRBackend::pollEvents() {
 				c.sessionRunning = false;
 				break;
 			case XR_SESSION_STATE_EXITING:
+				quitApplication();
+				// fall through
 			case XR_SESSION_STATE_LOSS_PENDING:
 				c.sessionRunning = false;
 				return false;

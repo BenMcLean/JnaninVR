@@ -183,7 +183,7 @@ public:
 	void drawXRFrame();
 	void drawStereoPanorama();
 	bool beginXRMovie(bool changesNode);
-	void endXRMovie(float startHeading);
+	void endXRMovie();
 #endif
 
 	void processInput(bool interactive);

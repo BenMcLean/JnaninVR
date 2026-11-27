@@ -51,8 +51,11 @@ public:
 	void setPosV(int32 v) { _posV = v; }
 	void setForce2d(bool b);
 #ifdef USE_JNANINVR
-	/** Show the movie in the panorama, where it starts, at the specified horizontal field of view */
-	void setWorldPlacement(float fov);
+	/**
+	 * Show the movie in the panorama, at the specified horizontal field of view. It is
+	 * where the movie starts, or slides towards where it ends as the video plays.
+	 */
+	void setWorldPlacement(float fov, bool slide);
 #endif
 	void setForceOpaque(bool b) { _forceOpaque = b; }
 	void setStartFrame(int32 v);
@@ -73,6 +76,7 @@ protected:
 	bool _force2d;
 #ifdef USE_JNANINVR
 	Math::Vector3d _startDirection;
+	Math::Vector3d _endDirection;
 #endif
 	bool _forceOpaque;
 	int32 _posU;

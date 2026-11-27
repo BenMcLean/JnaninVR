@@ -26,6 +26,8 @@
 
 #ifdef USE_JNANINVR
 
+#include "math/vector3d.h"
+
 namespace Common {
 struct Event;
 }
@@ -121,6 +123,12 @@ bool getAimOrientation(float &yaw, float &pitch);
  * 0..1 from the top left corner. Returns false when it is not in front of the eye.
  */
 bool projectAim(int eye, float &x, float &y);
+
+/**
+ * The direction between two unit vectors (Y up) at a progress from 0 to 1,
+ * easing in and out. It turns the short way around and never rolls.
+ */
+Math::Vector3d tweenDirection(const Math::Vector3d &start, const Math::Vector3d &end, float progress);
 
 } // End of namespace XR
 

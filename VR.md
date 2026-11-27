@@ -1,0 +1,28 @@
+# JnaninVR: building and running in VR
+
+On Linux ARM64 (Steam Frame), from the repository root:
+
+    ./vr.sh
+
+This builds into `build-xr/` and launches ScummVM in VR. The first build
+configures the tree; later ones only recompile what changed.
+
+| Command                | Effect                                     |
+|------------------------|--------------------------------------------|
+| `./vr.sh`              | Build, then open the ScummVM launcher      |
+| `./vr.sh run myst3-win`| Build, then start that game directly       |
+| `./vr.sh run -d1`      | Build and launch with XR debug messages    |
+| `./vr.sh build`        | Build only                                 |
+
+## Requirements
+
+- SteamVR, set as the active OpenXR runtime
+- ScummVM's usual build dependencies and the OpenXR headers
+- A supported game (currently Myst III), added once with "Add Game..."
+
+## Troubleshooting
+
+- **Flat window only:** VR is enabled by the `SCUMMVM_XR` environment variable,
+  which `vr.sh` sets. Running `build-xr/scummvm` by hand does not.
+- **Configure options or dependencies changed:** delete `build-xr/` and run
+  `./vr.sh` again.

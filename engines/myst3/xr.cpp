@@ -142,11 +142,40 @@ bool Myst3Engine::beginXRMovie(bool changesNode) {
 	return true;
 }
 
-void Myst3Engine::endXRMovie(float startHeading) {
+void Movie::setWorldPlacement(float fov, bool slide) {
+	static const float scale = 50.0f;
+
+	Math::Vector3d direction = _startDirection;
+	const uint32 duration = _bink.getEndTime().msecs();
+	if (slide && duration)
+		direction = XR::tweenDirection(_startDirection, _endDirection, _bink.getTime() / (float)duration);
+
+	Math::Vector3d u;
+	u.set(direction.z(), 0.0f, -direction.x());
+	u.normalize();
+
+	Math::Vector3d v = Math::Vector3d::crossProduct(direction, u);
+	v.normalize();
+
+	const float halfWidth = scale * tanf(fov * M_PI / 360.0f);
+	const float halfHeight = halfWidth * _bink.getHeight() / (float)_bink.getWidth();
+	const Math::Vector3d origin = direction * scale;
+
+	_pTopLeft = origin + v * halfHeight - u * halfWidth;
+	_pBottomLeft = origin - v * halfHeight - u * halfWidth;
+	_pBottomRight = origin - v * halfHeight + u * halfWidth;
+	_pTopRight = origin + v * halfHeight + u * halfWidth;
+
+	_is3D = true;
+	_force2d = false;
+}
+
+void Myst3Engine::endXRMovie() {
 	if (_state->getViewType() == kCube) {
-		// Keep the end of the movie where the movie was shown
+		// A movie in the panorama already moved to where it ends, so the world stays put.
+		// After the theatre, put the end of the movie where the user is looking.
 		if (_xrWorldMovie)
-			_scene->xrAlignWorld(startHeading);
+			_scene->xrAlignWorld(_state->getLookAtHeading());
 		else
 			_scene->xrAlignToGaze();
 	}

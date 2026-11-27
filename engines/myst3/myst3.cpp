@@ -1345,11 +1345,6 @@ void Myst3Engine::playSimpleMovie(uint16 id, bool fullframe, bool refreshAmbient
 		movie.setForceOpaque(true);
 		movie.setPosU(0);
 		movie.setPosV(_state->getViewType() == kMenu ? Renderer::kTopBorderHeight : 0);
-
-#ifdef USE_JNANINVR
-		if (_xrWorldMovie)
-			movie.setWorldPlacement(_xrMovieFov);
-#endif
 	}
 
 	movie.play();
@@ -1361,6 +1356,11 @@ void Myst3Engine::playSimpleMovie(uint16 id, bool fullframe, bool refreshAmbient
 	_drawables.push_back(&movie);
 
 	while (!shouldQuit() && !movie.endOfVideo()) {
+#ifdef USE_JNANINVR
+		// Movies only slide when there is a panorama for them to end in
+		if (fullframe && _xrWorldMovie)
+			movie.setWorldPlacement(_xrMovieFov, _state->getViewType() == kCube);
+#endif
 		movie.update();
 
 		// Process events
@@ -1849,12 +1849,7 @@ void Myst3Engine::playMovieGoToNode(uint16 movie, uint16 node) {
 	}
 
 #ifdef USE_JNANINVR
-	float xrStartHeading = 0.0f;
 	const bool xrMovie = beginXRMovie(true);
-	if (xrMovie && _xrWorldMovie) {
-		float xrStartPitch;
-		getMovieLookAt(movie, true, xrStartPitch, xrStartHeading);
-	}
 #endif
 
 	if (_state->getViewType() == kCube && !_state->getCameraSkipAnimation()
@@ -1888,7 +1883,7 @@ void Myst3Engine::playMovieGoToNode(uint16 movie, uint16 node) {
 
 #ifdef USE_JNANINVR
 	if (xrMovie)
-		endXRMovie(xrStartHeading);
+		endXRMovie();
 #endif
 
 	setupTransition();
@@ -1896,12 +1891,7 @@ void Myst3Engine::playMovieGoToNode(uint16 movie, uint16 node) {
 
 void Myst3Engine::playMovieFullFrame(uint16 movie) {
 #ifdef USE_JNANINVR
-	float xrStartHeading = 0.0f;
 	const bool xrMovie = beginXRMovie(false);
-	if (xrMovie && _xrWorldMovie) {
-		float xrStartPitch;
-		getMovieLookAt(movie, true, xrStartPitch, xrStartHeading);
-	}
 #endif
 
 	if (_state->getViewType() == kCube && !_state->getCameraSkipAnimation()
@@ -1925,7 +1915,7 @@ void Myst3Engine::playMovieFullFrame(uint16 movie) {
 
 #ifdef USE_JNANINVR
 	if (xrMovie)
-		endXRMovie(xrStartHeading);
+		endXRMovie();
 #endif
 
 	setupTransition();

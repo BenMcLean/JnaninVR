@@ -385,6 +385,27 @@ bool getAimOrientation(float &yaw, float &pitch) {
 	return g_ctx->controls.getAimOrientation(yaw, pitch);
 }
 
+Math::Vector3d tweenDirection(const Math::Vector3d &start, const Math::Vector3d &end, float progress) {
+	const float t = CLIP(progress, 0.0f, 1.0f);
+	const float eased = t * t * (3.0f - 2.0f * t);
+
+	// Yaw and pitch change separately, to keep the horizon level
+	const float startYaw = atan2f(start.x(), start.z());
+	float turn = atan2f(end.x(), end.z()) - startYaw;
+	if (turn > (float)M_PI)
+		turn -= 2.0f * (float)M_PI;
+	else if (turn < -(float)M_PI)
+		turn += 2.0f * (float)M_PI;
+
+	const float startPitch = asinf(CLIP<float>(start.y(), -1.0f, 1.0f));
+	const float endPitch = asinf(CLIP<float>(end.y(), -1.0f, 1.0f));
+
+	const float yaw = startYaw + turn * eased;
+	const float pitch = startPitch + (endPitch - startPitch) * eased;
+
+	return Math::Vector3d(cosf(pitch) * sinf(yaw), sinf(pitch), cosf(pitch) * cosf(yaw));
+}
+
 void shutdown() {
 	if (!g_ctx)
 		return;
