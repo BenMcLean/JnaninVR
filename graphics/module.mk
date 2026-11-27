@@ -60,6 +60,7 @@ MODULE_OBJS := \
 	scaler/thumbnail_intern.o \
 	screen.o \
 	scaler/normal.o \
+	segagfx.o \
 	surface.o \
 	svg.o \
 	transform_struct.o \
@@ -211,6 +212,14 @@ MODULE_OBJS += \
 	scaler/edge.o
 endif
 
+endif
+
+ifdef USE_VIEWS
+MODULE_OBJS += \
+	views/events.o \
+	views/gfx_surface.o \
+	views/messages.o \
+	views/view.o
 endif
 
 ifeq ($(BACKEND),atari)

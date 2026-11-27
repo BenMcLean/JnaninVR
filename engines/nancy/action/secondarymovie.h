@@ -127,6 +127,10 @@ public:
 	// the player isn't waiting on keep playing. Returns true when skipped.
 	bool skip();
 
+	// Gives the flags that the frames of a cinematic still playing set. A scene
+	// change cuts it short, like a skip, and the sounds they started go with it.
+	void getCutShortFlags(Common::Array<int16> &labels) const;
+
 	Common::Path _videoName;
 	Common::Path _paletteName;
 	Common::Path _bitmapOverlayName;
@@ -250,6 +254,8 @@ public:
 	bool _randomStopRequested = false;
 	bool _randomPaused = false;
 	bool _isHiddenByDependencies = false;	// Nancy18: taken off screen until the dependencies hold again
+	bool _locksUIMouse = false;			// Nancy18: the panels get no mouse input while the movie plays
+	bool _hasLockedUIMouse = false;
 
 	// Whether the mouse is over the movie (which drives both the hover-based
 	// sequence chain and the click that opens a character's conversation), and

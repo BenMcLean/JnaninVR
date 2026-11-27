@@ -29,6 +29,10 @@
 
 #include "engines/nancy/script/types.h"
 
+#ifdef ENABLE_NANCY_V5
+#include "engines/nancy/script/v5/streamtree.h"
+#endif
+
 struct lua_State;
 
 namespace Nancy {
@@ -110,7 +114,27 @@ public:
 	const Common::String &getSceneName() const { return _sceneName; }
 	uint getFrame() const { return _frame; }
 	void setFrame(uint frame) { _frame = frame; }
-	int32 getZOffset() const { return _zOffset; }
+	int32 getZOffset() const;
+
+	// Scene:PauseStream and Scene:ResumeStream, Lights, Camera, Curses. The
+	// records get paused or go on at the start of the next frame.
+	void requestStreamPause(bool isPaused) { _streamPauseRequest = isPaused ? kRequestPause : kRequestResume; }
+
+	// Whether the stream is paused, or is about to be
+	bool isPausedByScript() const {
+		return _streamPauseRequest == kRequestNone ? _isStreamPausedByScript : _streamPauseRequest == kRequestPause;
+	}
+
+#ifdef ENABLE_NANCY_V5
+	// Nancy26: the stream of the scene was put at another place among the
+	// others, so everything it draws goes elsewhere
+	void onBandChanged();
+
+	// Nancy26: what the stream of the scene says about all its records
+	bool isStreamEnabled() const;
+	bool isStreamVisible() const { return !_streamState || _streamState->isVisible; }
+	bool isStreamPaused() const { return _streamState && _streamState->isPaused; }
+#endif
 
 	// Nancy21: the zoom of the stream the scene is in
 	const ViewTransform *getViewTransform() const;
@@ -118,6 +142,11 @@ public:
 	// The seconds the scene has been running for
 	double getTime() const { return _time; }
 	double getElapsedTime() const { return _elapsedTime; }	// of the last frame
+
+	// Nancy31: whether Lua only collects garbage once a frame, as it always
+	// does from Nancy20 on, or whenever it likes
+	bool isGCThrottled() const { return _isGCThrottled; }
+	void setGCThrottled(bool isThrottled);
 
 	// Enhancement: skips the movies that are playing. They are played through
 	// a frame at a time, without their sounds, so that everything the scripts
@@ -139,8 +168,9 @@ public:
 	// The panels a scene adds to the UI call into its scripts, so they go when it does
 	void setMakesUI() { _makesUI = true; }
 
-	// Nancy21: a new node to group records under, which lasts as long as the scene
-	GraphNode *createGraphNode();
+	// Nancy21: a new node to group records under, which lasts as long as the scene.
+	// A Transformer record owns the one it is.
+	GraphNode *createGraphNode(Record *owner = nullptr);
 
 	// Lets the records under a node know that it changed its z or transform,
 	// once the frame is over
@@ -169,25 +199,41 @@ public:
 	bool describeManager(const Common::String &name, Common::String &text);
 
 	// Where the mouse is in the viewport. Returns whether it is inside of it.
-	static bool getViewportMouse(const NancyInput &input, ScriptPoint &point);
+	static bool getViewportMouse(const NancyInput &input, Common::Point32 &point);
 
 private:
 	bool callSceneFunction(const char *name, int numArgs);
 	void pushMessage(const Message &message);
 	void runFrame(double elapsedTime);
+#ifdef ENABLE_NANCY_V5
+	void updateDrawRanks();	// Nancy26
+#endif
 	void deleteDroppedRecords();
+	void applyStreamPause();
 	void renderAttachment();
 	bool hasSkippableRecord() const;
 	void pushSceneFunctions();
-	void sendMouseEvent(int event, const ScriptPoint &point, bool inViewport);
+	void sendMouseEvent(int event, const Common::Point32 &point, bool inViewport);
 	void sendKeyEvent(int event, Common::KeyCode key);
+
+	enum StreamPauseRequest {
+		kRequestNone,
+		kRequestPause,
+		kRequestResume
+	};
 
 	Common::String _streamName;
 	Common::String _sceneName;
+	StreamPauseRequest _streamPauseRequest = kRequestNone;
+	bool _isStreamPausedByScript = false;
 	bool _isEnding = false;
 	bool _isLoading = false;
 	uint _frame;
 	int32 _zOffset;
+
+#ifdef ENABLE_NANCY_V5
+	const StreamNodeState *_streamState = nullptr;	// Nancy26
+#endif
 
 	LuaState *_lua;
 	Common::Array<Record *> _records;
@@ -210,6 +256,7 @@ private:
 
 	double _time = 0.0;
 	double _elapsedTime = 0.0;
+	bool _isGCThrottled = true;
 	bool _hasRunOnce = false;
 	bool _makesUI = false;
 	bool _isSkipping = false;

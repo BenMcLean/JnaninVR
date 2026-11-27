@@ -35,6 +35,12 @@
 #include "engines/nancy/script/mathtypes.h"
 #endif
 
+#ifdef ENABLE_NANCY_V5
+#include "engines/nancy/script/v5/streamtree.h"
+
+struct lua_State;
+#endif
+
 namespace Common {
 class SeekableReadStream;
 }
@@ -68,7 +74,13 @@ struct StreamFlags {
 	byte lifetime = kIndependent;
 	bool capturesInput = false;	// the streams after this one get no input
 	bool runsFirst = false;		// put in front of the running streams
+	bool restartsParent = false;	// Resorting to Danger: the stream that began it starts its scene over when it ends
 	int32 zOffset = 0;			// added to the z order of everything the stream draws
+
+	// Nancy26
+	double z = 0.0;				// where the stream is among the others
+	bool isInViewport = true;	// false for the ones placed on the whole screen
+	bool isSaved = true;		// kept in saved games
 };
 
 // Nancy17 runs several scenes side by side, each in a stream of its own. The scene
@@ -92,6 +104,7 @@ public:
 
 	// Nancy19: the scripts of the scene store what they keep in a saved game
 	void onSave();
+	void onPause(bool isPaused) { _actionManager.onPause(isPaused); }
 
 	// Nancy19: hands a message to the scene. Returns false when it isn't for it.
 	bool receiveMessage(const Script::Message &message, bool &wasTaken);
@@ -105,6 +118,7 @@ public:
 	void changeScene(const Common::String &sceneName, uint16 frameID);
 	void end() { _isEnded = true; }
 	bool isEnded() const { return _isEnded; }
+	bool hasNextScene() const { return _hasNextScene; }
 
 	// Nancy20: lets the records of the scene know that it is being left
 	void endScene();
@@ -133,6 +147,15 @@ public:
 #endif
 	ViewTransform &getViewTransform() { return _viewTransform; }
 
+#ifdef ENABLE_NANCY_V5
+	// Nancy26: what the stream says about the records of its scenes
+	Script::StreamNodeState &getNodeState() { return _nodeState; }
+	const Script::StreamNodeState &getNodeState() const { return _nodeState; }
+
+	// The stream was put at another place among the others
+	void onBandChanged();
+#endif
+
 	Common::Array<Child> _children;
 
 private:
@@ -159,6 +182,9 @@ private:
 	Script::SceneContext *_scriptScene = nullptr;
 
 	Script::ScriptMatrix _transform;	// Nancy21
+#endif
+#ifdef ENABLE_NANCY_V5
+	Script::StreamNodeState _nodeState;	// Nancy26
 #endif
 
 	// The zoom of everything the stream draws
@@ -200,10 +226,14 @@ public:
 
 	bool isRunning(const Common::String &name) const { return find(name) != nullptr; }
 
+	// Whether a stream is about to go to another scene
+	bool hasSceneChange() const;
+
 	// The stream whose records are running or getting input; null for the main one
 	SceneStream *getRunning() const { return _running; }
 
 	void process();
+	void onPause(bool isPaused);
 	bool handleInput(NancyInput &input, bool beforeMainStream);
 
 	void clear();
@@ -219,6 +249,8 @@ public:
 
 	// The running stream of that name; null when there is none
 	SceneStream *find(const Common::String &name) const;
+	// Whether a stream of that name ended this frame and hasn't been removed yet
+	bool hasJustEnded(const Common::String &name) const;
 
 	static const char *getMainStreamName();
 	static const char *getUIStreamName();
@@ -228,6 +260,28 @@ public:
 	// false when there is none.
 	bool receiveMessage(const Script::Message &message, bool &wasTaken);
 
+#ifdef ENABLE_NANCY_V5
+	// Nancy26: a message to a stream by its name, sent from the Lua state L. It
+	// enables, disables, pauses, locks or unlocks the stream, or asks whether it
+	// is paused. Returns the number of results left on the stack of L.
+	int receiveNancy26Message(lua_State *L, const Common::String &sender, const Common::String &name, const Common::String &action);
+
+	// Nancy26: what a stream says about its records; null for no such stream
+	Script::StreamNodeState *getNodeState(const Common::String &name);
+
+	// Nancy32: Scene:Lock() disables all the streams of the viewport, until
+	// Scene:Unlock(), while the ones of the UI go on
+	void setViewportLocked(bool isLocked) { _isViewportLocked = isLocked; }
+	bool isViewportLocked() const { return _isViewportLocked; }
+
+	// Nancy26: the streams in the order they get drawn in, the main one as null
+	void getDrawOrder(Common::Array<SceneStream *> &streams) const;
+
+	// Nancy26: a stream that keeps the input goes in front of the others of its
+	// tree, the managers and the cheat tools left aside; the z it gets for that
+	double getCapturingZ(double z, bool isInViewport) const;
+#endif
+
 #ifdef ENABLE_NANCY_V4
 	// Enhancement: Esc skips what is being said in any of the streams, or else
 	// the movies they play. Returns whether there was something to skip.
@@ -236,6 +290,13 @@ public:
 #endif
 
 #ifdef ENABLE_NANCY_V4
+	// While the script of a new scene runs for the first time, the time and
+	// frame of its stream are already the new scene's. The scripts count on
+	// that: Nancy28's area tags keep the time of the stream when they are made,
+	// and get dropped when the stream's time is lower than that.
+	void beginSceneLoad(const Script::SceneContext *scene) { _loadingScenes.push_back(scene); }
+	void endSceneLoad() { _loadingScenes.pop_back(); }
+
 	// Nancy21: what the scripts move and scale everything in a stream with; null
 	// when there is no such stream. Only the scaling and the offset get drawn.
 	const Script::ScriptMatrix *getTransform(const Common::String &name);
@@ -252,12 +313,21 @@ public:
 	int32 getFrontZOffset() const;
 	int32 getRunningZOffset() const { return _running ? _running->getZOffset() : 0; }
 
+	// Numbers the records of every stream in the order they are made
+	uint32 takeRecordOrder() { return ++_numRecordsMade; }
+
 	// Keeps the streams in the saved game, and starts them again after loading
 	void store();
 	void restore();
 
 private:
 	void endChildren(const Common::Array<SceneStream::Child> &children);
+
+	// When a stream ends, it is taken off the list of the stream that began it.
+	// If it was begun with restartParent, the scene of that stream starts over.
+	void restartParentOf(const Common::String &name);
+	bool removeChild(Common::Array<SceneStream::Child> &children, const Common::String &name, bool &restartsParent);
+
 	void changeEnvironmentStream(const ENVS &envs, const Common::String &newEnvironment);
 
 	// Every stream in the order they run and get input in. The main stream is
@@ -265,12 +335,22 @@ private:
 	Common::Array<SceneStream *> _streams;
 	Common::Array<SceneStream::Child> _mainStreamChildren;
 	SceneStream *_running = nullptr;
+	uint32 _numRecordsMade = 0;
 	Common::String _environment;
 
 #ifdef ENABLE_NANCY_V4
 	const Script::SceneContext *findScriptScene(const Common::String &name) const;
 
+	Common::Array<const Script::SceneContext *> _loadingScenes;
 	Script::ScriptMatrix _mainStreamTransform;
+#endif
+#ifdef ENABLE_NANCY_V5
+	// Nancy26: puts every stream at its place in the order they get drawn in
+	void updateBands();
+
+	Script::StreamNodeState _mainNodeState;
+	uint32 _numBegun = 0;
+	bool _isViewportLocked = false;
 #endif
 	ViewTransform _mainStreamViewTransform;
 };

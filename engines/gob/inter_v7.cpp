@@ -753,6 +753,84 @@ void Inter_v7::o7_playVmdOrMusic() {
 			props.x, props.y, props.startFrame, props.lastFrame,
 			props.palCmd, props.palStart, props.palEnd, props.flags);
 
+	if (props.flags & VideoPlayer::kFlagVideoSequence) {
+		// Video split into sequences described in a ".VMS" file alongside the ".VMD"
+		int32 command = props.lastFrame;
+		int32 sequenceId = props.startFrame;
+
+		_vm->_vidPlayer->evaluateFlags(props);
+		props.reuseSlotWitSameFilename = true;
+		int slot = _vm->_vidPlayer->openVideo(true, file, props);
+		if (slot < 0) {
+			WRITE_VAR(11, (uint32) -1);
+			return;
+		}
+
+		_vm->_vidPlayer->loadSequences(slot);
+
+		bool noSound = props.flags & 0x400;
+		if (noSound)
+			_vm->_vidPlayer->stopSound(slot);
+
+		int32 startFrame = 0;
+		int32 endFrame   = 0;
+		if (!_vm->_vidPlayer->findSequence(slot, sequenceId, startFrame, endFrame)) {
+			// Unknown sequence: fall back to frame 0
+			warning("Unknown sequence %d for video \"%s\" (using frame 0)", sequenceId, file.c_str());
+			props.startFrame = 0;
+			props.lastFrame  = 0;
+			WRITE_VAR(11, 0);
+		} else {
+			_vm->_vidPlayer->setAutoUpdate(slot, true);
+
+			if (command == 2) {
+				_vm->_vidPlayer->setAutoUpdate(slot, false);
+				_vm->_vidPlayer->stopSound(slot);
+			}
+
+			if (command == 1) {
+				// Only query the sequence frames
+				WRITE_VAR(11, endFrame - startFrame + 1);
+				WRITE_VAR(10, startFrame);
+			}
+
+			if (command > 0)
+				return;
+
+			if (command >= -1 || command == -3 || command == -5 || command == -6) {
+				_vm->_vidPlayer->seek(slot, startFrame);
+				if (noSound)
+					_vm->_vidPlayer->stopSound(slot); // Stop the sound again, as seek() restarts it
+			}
+
+			if (command == -5)
+				return;
+
+			if (command == -4)
+				props.startFrame = -1; // Continue from the current frame, up to the end of the sequence
+			else
+				props.startFrame = startFrame;
+
+			if (command < 0 && command != -3 && command != -6)
+				props.lastFrame = endFrame;  // Play the whole sequence
+			else
+				props.lastFrame = startFrame; // Only show the first frame
+
+			WRITE_VAR(11, endFrame - startFrame + 1);
+			WRITE_VAR(10, startFrame);
+		}
+
+		props.noBlock = false;
+		_vm->_vidPlayer->play(slot, props);
+
+		if (command > -3 && (command < 0 || noSound)) {
+			_vm->_vidPlayer->stopSound(slot);
+			_vm->_vidPlayer->setAutoUpdate(slot, false);
+		}
+
+		return;
+	}
+
 	bool close = false;
 	if (props.lastFrame == -1) {
 		close = true;
@@ -838,6 +916,8 @@ void Inter_v7::o7_playVmdOrMusic() {
 
 		if (props.lastFrame <= -20)
 			props.noBlock    = true;
+		else if (props.startFrame >= 0)
+			close = true;
 
 		props.slot = (-props.lastFrame) % 10;
 	}
@@ -847,13 +927,6 @@ void Inter_v7::o7_playVmdOrMusic() {
 
 	if (props.startFrame == -2)
 		props.noBlock    = true;
-
-	if ((props.slot == 1 && !(props.flags & VideoPlayer::kFlagNoVideo)) ||
-		startFrameCopy == -20) {
-		props.loop = true;
-		// TODO: one more mode is missing if start frame == -200
-		// In that case, the video is not closed at the end, but does not loop either
-	}
 
 	_vm->_vidPlayer->evaluateFlags(props);
 
@@ -868,17 +941,14 @@ void Inter_v7::o7_playVmdOrMusic() {
 		return;
 	}
 
-	if (_vm->_vidPlayer->getVideoBufferSize(slot) == 0 || !_vm->_vidPlayer->hasVideo(slot)) {
-		props.noBlock = true;
+	if ((props.slot == 1 && !(props.flags & VideoPlayer::kFlagNoVideo) && _vm->_vidPlayer->hasVideo(slot)) ||
+		startFrameCopy == -20) {
+		props.loop = true;
+		// TODO: one more mode is missing if start frame == -200
+		// In that case, the video is not closed at the end, but does not loop either
 	}
 
-	// if (_vm->_vidPlayer->getSoundFlags() & 0x100) {
-	// 	props.noWaitSound = true;
-	// }
-	// Actually, the noWaitSound flag seems to be always set (at least in Adibou/Adi4),
-	// independently of the "no wait" sound flag 0x100 in the VMD file header.
-
-	props.noWaitSound = true;
+	_vm->_vidPlayer->setAutoUpdate(slot, true);
 
 	if (props.startFrame == -2 || props.startFrame == -3) {
 		props.startFrame = 0;
@@ -1666,12 +1736,11 @@ void Inter_v7::o7_printText(OpFuncParams &params) {
 		_vm->_draw->_transparency = 1;
 	}
 
-	// colMod is read from conf file (_off_=xxx).
-	// in Playtoons, it's not present in the conf file, thus always equal to the default value (0).
-	// Maybe used in ADIs...
-	//	if (!_vm->_draw->_transparency)
-	//		_vm->_draw->_backColor += colMod;
-	//	_vm->_draw->_frontColor += colMod;
+	int16 colorOffset = _vm->_draw->_colorOffset; // NB: _colorOffset is often 0, but set to 10 by o7_startAdi4Application
+	if (_vm->_draw->_transparency == 0 && (_vm->_draw->_backColor <= 255 - colorOffset))
+		_vm->_draw->_backColor += colorOffset;
+	if (_vm->_draw->_frontColor <= 255 - colorOffset)
+		_vm->_draw->_frontColor += colorOffset;
 
 	int16 oldTransparency = _vm->_draw->_transparency;
 	int i = 0;

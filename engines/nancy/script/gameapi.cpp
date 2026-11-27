@@ -19,8 +19,10 @@
  *
  */
 
+#include "common/config-manager.h"
 #include "common/debug.h"
 #include "common/memstream.h"
+#include "common/savefile.h"
 #include "common/system.h"
 
 #include "image/png.h"
@@ -269,9 +271,9 @@ static int cursorIndex(lua_State *L) {
 
 	if (key == "activePoint") {
 		// Where the mouse is in the viewport, while it is in there
-		ScriptPoint point;
+		Common::Point32 point;
 		if (!SceneContext::getViewportMouse(g_nancy->_input->getInput(), point)) {
-			point = ScriptPoint(-1, -1);
+			point = Common::Point32(-1, -1);
 		}
 
 		pushPoint(L, point);
@@ -280,12 +282,12 @@ static int cursorIndex(lua_State *L) {
 
 	if (key == "activeUIPoint") {
 		// Where the mouse is on the screen
-		pushPoint(L, ScriptPoint(g_nancy->_input->getInput().mousePos));
+		pushPoint(L, Common::Point32(g_nancy->_input->getInput().mousePos));
 		return 1;
 	}
 
 	if (key == "inViewport") {
-		ScriptPoint point;
+		Common::Point32 point;
 		lua_pushboolean(L, SceneContext::getViewportMouse(g_nancy->_input->getInput(), point));
 		return 1;
 	}
@@ -335,7 +337,7 @@ static int cursorNewIndex(lua_State *L) {
 
 // Cursor:MoveTo(point), Nancy21: puts the mouse at a place in the viewport
 static int cursorMoveTo(lua_State *L) {
-	ScriptPoint point;
+	Common::Point32 point;
 	if (!readPoint(L, 2, point)) {
 		return luaL_argerror(L, 2, "expected a point");
 	}
@@ -387,6 +389,7 @@ static const KeyName kKeyNames[] = {
 	{ "CTRL", Common::KEYCODE_LCTRL },
 	{ "SHIFT", Common::KEYCODE_LSHIFT },
 	{ "BACKSPACE", Common::KEYCODE_BACKSPACE },	// Nancy20
+	{ "BACKTICK", Common::KEYCODE_BACKQUOTE },	// Nancy30
 	{ "NUMPAD0", Common::KEYCODE_KP0 },
 	{ "NUMPAD1", Common::KEYCODE_KP1 },
 	{ "NUMPAD2", Common::KEYCODE_KP2 },
@@ -448,13 +451,16 @@ static const luaL_Reg kKeyFunctions[] = {
 static const uint kDifficultyJunior = 0;
 static const uint kDifficultySenior = 2;
 
-// Game:ShowLink(key), Nancy25: opens the URL in the autotext entry for the
-// key in a web browser. Returns whether it was opened.
+// Game:ShowLink(key[, isDirect]), Nancy25: opens the URL in the autotext entry
+// for the key in a web browser. Returns whether it was opened. Nancy30 takes
+// the key as the URL itself when isDirect is set.
 static int gameShowLink(lua_State *L) {
 	const char *key = luaL_checkstring(L, 2);
 
 	Common::String url;
-	if (!findText(key, url)) {
+	if (lua_gettop(L) > 2 && lua_toboolean(L, 3)) {
+		url = key;
+	} else if (!findText(key, url)) {
 		return luaL_error(L, "Autotext '%s' not found", key);
 	}
 
@@ -721,6 +727,25 @@ static const luaL_Reg kDrawFunctions[] = {
 	{ nullptr, nullptr }
 };
 
+#ifdef ENABLE_NANCY_V5
+bool pushRecordDrawFunction(lua_State *L, const Common::String &name) {
+	// Nancy26's Overrides draw by themselves: this:DrawRect(rect, color)
+	if (!name.hasPrefix("Draw")) {
+		return false;
+	}
+
+	const Common::String shape = name.substr(4);
+	for (const luaL_Reg *function = kDrawFunctions; function->name; ++function) {
+		if (shape == function->name && shape != "OVL") {
+			lua_pushcfunction(L, function->func);
+			return true;
+		}
+	}
+
+	return false;
+}
+#endif
+
 // Save and Load, which keep what a script hands them in the saved game
 
 enum SavedValueTag {
@@ -803,15 +828,16 @@ static bool writeSavedValue(lua_State *L, int index, Common::Array<byte> &out, i
 		return true;
 	}
 	case LUA_TUSERDATA: {
-		// The original's vectors are tables of their components, which get
-		// kept as such: Nancy25's StackingWin_SC reads them back with [1] and [2]
-		const ScriptVector *vector = testVector(L, index);
-		if (vector) {
+		// Up to Nancy25 vectors are tables of their components, which get kept
+		// as such: Nancy25's StackingWin_SC reads them back with [1] and [2].
+		// The vector objects of Nancy26 are kept the same way.
+		ScriptVector vector;
+		if (testVector(L, index, vector)) {
 			out.push_back(kSavedTable);
-			writeSavedUint32(out, (uint32)vector->size);
-			for (int i = 0; i < vector->size; ++i) {
+			writeSavedUint32(out, (uint32)vector.size);
+			for (int i = 0; i < vector.size; ++i) {
 				writeSavedNumber(out, i + 1);
-				writeSavedNumber(out, vector->v[i]);
+				writeSavedNumber(out, vector.v[i]);
 			}
 
 			return true;
@@ -909,12 +935,19 @@ static int saveData(lua_State *L) {
 	const char *name = luaL_checkstring(L, 2);
 	lua_settop(L, 3);
 
+	ScriptSavedData *saved = (ScriptSavedData *)NancySceneState.getPuzzleData(ScriptSavedData::getTag());
+
+	// Saving nil removes the value: Dossier1 looks for a player's name that way
+	if (lua_isnil(L, 3)) {
+		saved->values.erase(name);
+		return 0;
+	}
+
 	Common::Array<byte> packed;
 	if (!writeSavedValue(L, 3, packed, 0)) {
 		return luaL_error(L, "Save:Data can only save tables, numbers, booleans, strings and nils");
 	}
 
-	ScriptSavedData *saved = (ScriptSavedData *)NancySceneState.getPuzzleData(ScriptSavedData::getTag());
 	saved->values.setVal(name, packed);
 	return 0;
 }
@@ -934,9 +967,67 @@ static int loadData(lua_State *L) {
 	return 1;
 }
 
+// The file of the attic, read the first time the scripts ask for it and
+// written whenever they put something in it. Only Resorting to Danger needs
+// its attic to outlast the game; Nancy21 and Nancy22 don't keep anything there.
+static bool isAtticKept() {
+	return g_nancy->getGameType() == kGameTypeNancyDossier2;
+}
+
+static Common::String getAtticFileName() {
+	return ConfMan.getActiveDomainName() + ".attic";
+}
+
+static void loadAtticFile() {
+	if (g_nancy->_isScriptAtticLoaded || !isAtticKept()) {
+		return;
+	}
+
+	g_nancy->_isScriptAtticLoaded = true;
+	Common::InSaveFile *in = g_system->getSavefileManager()->openForLoading(getAtticFileName());
+	if (!in) {
+		return;
+	}
+
+	const uint32 numValues = in->readUint32LE();
+	for (uint32 i = 0; i < numValues && !in->eos() && !in->err(); ++i) {
+		const Common::String name = in->readString(0, in->readUint32LE());
+		Common::Array<byte> &value = g_nancy->_scriptAttic[name];
+		value.resize(in->readUint32LE());
+		in->read(value.data(), value.size());
+	}
+
+	delete in;
+}
+
+static void saveAtticFile() {
+	if (!isAtticKept()) {
+		return;
+	}
+
+	Common::OutSaveFile *out = g_system->getSavefileManager()->openForSaving(getAtticFileName(), false);
+	if (!out) {
+		warning("Could not save the attic");
+		return;
+	}
+
+	out->writeUint32LE(g_nancy->_scriptAttic.size());
+	for (const auto &value : g_nancy->_scriptAttic) {
+		out->writeUint32LE(value._key.size());
+		out->writeString(value._key);
+		out->writeUint32LE(value._value.size());
+		out->write(value._value.data(), value._value.size());
+	}
+
+	out->finalize();
+	delete out;
+}
+
 // Save:Attic(name, value) and Load:Attic(name), Nancy21: values that are kept
-// apart from the saved games. Only the scripts of Nancy22 use them, for playtest
-// statistics that the game logs only when a debug flag is set.
+// apart from the saved games. The scripts of Nancy22 use them for playtest
+// statistics that the game logs only when a debug flag is set, and Resorting to
+// Danger for its profiles and the high scores of its arcade. A nil takes a
+// value out.
 static int saveAttic(lua_State *L) {
 	const char *name = luaL_checkstring(L, 2);
 	luaL_checkany(L, 3);
@@ -946,12 +1037,20 @@ static int saveAttic(lua_State *L) {
 		return luaL_error(L, "Save:Attic can only save tables, numbers, booleans, strings and nils");
 	}
 
-	g_nancy->_scriptAttic.setVal(name, packed);
+	loadAtticFile();
+	if (lua_isnil(L, 3)) {
+		g_nancy->_scriptAttic.erase(name);
+	} else {
+		g_nancy->_scriptAttic.setVal(name, packed);
+	}
+
+	saveAtticFile();
 	return 0;
 }
 
 static int loadAttic(lua_State *L) {
 	const char *name = luaL_checkstring(L, 2);
+	loadAtticFile();
 	if (!g_nancy->_scriptAttic.contains(name)) {
 		lua_pushnil(L);
 		return 1;
@@ -992,22 +1091,38 @@ static int saveGame(lua_State *L) {
 // Save:Screenshot(rect[, name]), Nancy21: keeps a picture of a part of the
 // viewport with the game, for the camera of the cell phone. Overlays show it
 // from the "LOADSAVE" tree. Gives the name of the picture, or an empty one when
-// it couldn't be taken.
+// it couldn't be taken. Nancy26 takes Save:Screenshot(rect[, width, height])
+// instead, and shrinks the picture to that size: the save screen shows the
+// whole scene in a small picture.
 static int saveScreenshot(lua_State *L) {
 	const ScriptRect &rect = checkRect(L, 2);
+	const bool takesSize = g_nancy->getGameType() >= kGameTypeNancy26;
+	const int width = takesSize ? (int)luaL_optinteger(L, 3, 0) : 0;
+	const int height = takesSize ? (int)luaL_optinteger(L, 4, 0) : 0;
+
 	// Nancy22 names the pictures it takes "<time>_SSPIC"
 	const char *suffix = g_nancy->getGameType() >= kGameTypeNancy22 ? "_SSPIC" : "_OVL";
-	const Common::String name = lua_gettop(L) > 2 ? Common::String(luaL_checkstring(L, 3)) : Common::String::format("%u%s", g_system->getMillis(), suffix);
+	const Common::String name = (!takesSize && lua_gettop(L) > 2) ? Common::String(luaL_checkstring(L, 3)) : Common::String::format("%u%s", g_system->getMillis(), suffix);
 
-	// The viewport as it was drawn last, before it got scaled onto the screen
-	const Graphics::ManagedSurface &image = g_nancy->_graphics->getGameImage();
+	// The viewport as it was drawn last, before it got scaled onto the screen,
+	// or from Nancy26 on, as far as it is drawn when a Render function takes it
+	Graphics::ManagedSurface image;
+	g_nancy->_graphics->getDrawnGameImage(image);
 	Common::Rect area = NancySceneState.getViewport().convertViewportToScreen(rect.toRect());
 	area.clip(Common::Rect(image.w, image.h));
 
 	bool isTaken = false;
 	if (!area.isEmpty()) {
 		const Graphics::Surface part = image.rawSurface().getSubArea(area);
-		Graphics::Surface *picture = part.convertTo(Graphics::PixelFormat::createFormatRGB24());
+		Graphics::Surface *picture = nullptr;
+		if (width > 0 && height > 0 && (width != area.width() || height != area.height())) {
+			Graphics::Surface *scaled = part.scale(width, height, true);
+			picture = scaled->convertTo(Graphics::PixelFormat::createFormatRGB24());
+			scaled->free();
+			delete scaled;
+		} else {
+			picture = part.convertTo(Graphics::PixelFormat::createFormatRGB24());
+		}
 
 		Common::MemoryWriteStreamDynamic png(DisposeAfterUse::YES);
 		if (Image::writePNG(png, *picture)) {
@@ -1026,13 +1141,112 @@ static int saveScreenshot(lua_State *L) {
 	return 1;
 }
 
+// Save:Exists(name), Lights, Camera, Curses: whether there is a saved game of
+// that name, in any case. The game keeps a profile of each player that way.
+static int saveExists(lua_State *L) {
+	const char *name = luaL_checkstring(L, 2);
+
+	UI::NDUI::Manager *ui = NancySceneState.getNDUI();
+	lua_pushboolean(L, ui && ui->hasSave(name));
+	return 1;
+}
+
+// The name of a saved game for the functions of Resorting to Danger, which is
+// the key of an autotext entry unless the argument after it says otherwise. A
+// name that can't be a file name is an error.
+static Common::String checkSaveName(lua_State *L, int index, const char *functionName) {
+	Common::String name = luaL_checkstring(L, index);
+	if (lua_gettop(L) <= index || lua_toboolean(L, index + 1)) {
+		Common::String text;
+		if (!findText(name, text)) {
+			luaL_error(L, "%s game autotext reference '%s' does not exist", functionName, name.c_str());
+		}
+
+		name = text;
+	}
+
+	UI::NDUI::Manager *ui = NancySceneState.getNDUI();
+	if (!ui || !ui->isValidSaveName(name)) {
+		luaL_error(L, "%s game file name '%s' is an invalid name", functionName, name.c_str());
+	}
+
+	return name;
+}
+
+// Save:CanSave(), Resorting to Danger: whether the scripts allow saving now
+static int saveCanSave(lua_State *L) {
+	UI::NDUI::Manager *ui = NancySceneState.getNDUI();
+	lua_pushboolean(L, ui && ui->isSavingAllowed());
+	return 1;
+}
+
+// Save:CheckSaveName(name), Resorting to Danger: whether a game can be saved
+// under that name
+static int saveCheckSaveName(lua_State *L) {
+	UI::NDUI::Manager *ui = NancySceneState.getNDUI();
+	lua_pushboolean(L, ui && ui->isValidSaveName(luaL_checkstring(L, 2)));
+	return 1;
+}
+
+// Save:CheckSaveExists(name[, isKey]), Resorting to Danger
+static int saveCheckSaveExists(lua_State *L) {
+	const Common::String name = checkSaveName(L, 2, "CheckSaveExists");
+	lua_pushboolean(L, NancySceneState.getNDUI()->hasSave(name));
+	return 1;
+}
+
+// Save:DeleteGame(name[, isKey]), Resorting to Danger: whether it was deleted
+static int saveDeleteGame(lua_State *L) {
+	const Common::String name = checkSaveName(L, 2, "Delete");
+	lua_pushboolean(L, NancySceneState.getNDUI()->deleteSave(name));
+	return 1;
+}
+
+// Save:RenameGame(oldName, newName[, isKey]), Resorting to Danger: whether it
+// was renamed
+static int saveRenameGame(lua_State *L) {
+	Common::String names[2];
+	for (int i = 0; i < 2; ++i) {
+		const char *name = luaL_checkstring(L, 2 + i);
+		names[i] = name;
+		if ((lua_gettop(L) <= 3 || lua_toboolean(L, 4)) && !findText(name, names[i])) {
+			return luaL_error(L, "Rename game autotext reference '%s' does not exist", name);
+		}
+	}
+
+	UI::NDUI::Manager *ui = NancySceneState.getNDUI();
+	for (int i = 0; i < 2; ++i) {
+		if (!ui || !ui->isValidSaveName(names[i])) {
+			return luaL_error(L, "Rename game file name '%s' is an invalid name", names[i].c_str());
+		}
+	}
+
+	lua_pushboolean(L, ui->renameSave(names[0], names[1]));
+	return 1;
+}
+
+// Save:SetAutosaveName(name[, isKey]), Resorting to Danger: the saved game that
+// the scenes keep saving to, which is the profile being played
+static int saveSetAutosaveName(lua_State *L) {
+	const Common::String name = checkSaveName(L, 2, "Autosave");
+	NancySceneState.getNDUI()->setAutosaveName(name);
+	return 0;
+}
+
 static const luaL_Reg kSaveFunctions[] = {
 	{ "__index", indexFunctions },
 	{ "Data", saveData },
 	{ "Attic", saveAttic },
 	{ "Game", saveGame },
+	{ "Exists", saveExists },
 	{ "Screenshot", saveScreenshot },
 	{ "GetScreenshotNames", saveGetScreenshotNames },
+	{ "CanSave", saveCanSave },
+	{ "CheckSaveName", saveCheckSaveName },
+	{ "CheckSaveExists", saveCheckSaveExists },
+	{ "DeleteGame", saveDeleteGame },
+	{ "RenameGame", saveRenameGame },
+	{ "SetAutosaveName", saveSetAutosaveName },
 	{ nullptr, nullptr }
 };
 
@@ -1049,6 +1263,7 @@ static const char *const kSoundChannelType = "ND.SoundChannel";
 
 enum SoundChannelID {
 	kNumSoundChannels		= 30,
+	kNancy29NumSoundChannels	= 32,
 
 	// These stand for every channel of a kind
 	kChannelAll				= 0x21,
@@ -1106,8 +1321,34 @@ static const SoundChannelName kNancy24SoundChannelNames[] = {
 	{ "AllGlobal", kChannelAllGlobal }
 };
 
+// Nancy27 has no global channels, and has three more phone channels
+static const SoundChannelName kNancy27SoundChannelNames[] = {
+	{ "Theme", 0 }, { "UIMusic", 1 }, { "EngineMusic", 2 },
+	{ "Ambient1", 3 }, { "Ambient2", 4 }, { "Ambient3", 5 }, { "Ambient4", 6 },
+	{ "Ambient5", 7 }, { "Ambient6", 8 }, { "Ambient7", 9 }, { "Ambient8", 10 },
+	{ "FX1", 11 }, { "FX2", 12 }, { "FX3", 13 }, { "FX4", 14 }, { "FX5", 15 }, { "FX6", 16 }, { "FX7", 17 }, { "FX8", 18 },
+	{ "InvFX", 19 }, { "PhoneFX", 20 }, { "PhoneFX2", 21 }, { "PhoneFX3", 22 }, { "PhoneFX4", 23 }, { "UIFX", 24 }, { "EngineFX", 25 },
+	{ "NPCVoice", 26 }, { "PlayerVoice", 27 }, { "UIVoice", 28 }, { "EngineVoice", 29 },
+	{ "All", kChannelAll }, { "AllExceptTheme", kChannelAllExceptTheme }, { "AllMusic", kChannelAllMusic },
+	{ "AllFX", kChannelAllFX }, { "AllAmbient", kChannelAllAmbient }, { "AllVoice", kChannelAllVoice }
+};
+
+// Nancy29 adds a channel for music, the medley, which AllExceptTheme leaves
+// alone as well, and a ninth one for effects
+static const SoundChannelName kNancy29SoundChannelNames[] = {
+	{ "Theme", 0 }, { "Medley", 1 }, { "UIMusic", 2 }, { "EngineMusic", 3 },
+	{ "Ambient1", 4 }, { "Ambient2", 5 }, { "Ambient3", 6 }, { "Ambient4", 7 },
+	{ "Ambient5", 8 }, { "Ambient6", 9 }, { "Ambient7", 10 }, { "Ambient8", 11 },
+	{ "FX1", 12 }, { "FX2", 13 }, { "FX3", 14 }, { "FX4", 15 }, { "FX5", 16 }, { "FX6", 17 }, { "FX7", 18 }, { "FX8", 19 }, { "FX9", 20 },
+	{ "InvFX", 21 }, { "PhoneFX", 22 }, { "PhoneFX2", 23 }, { "PhoneFX3", 24 }, { "PhoneFX4", 25 }, { "UIFX", 26 }, { "EngineFX", 27 },
+	{ "NPCVoice", 28 }, { "PlayerVoice", 29 }, { "UIVoice", 30 }, { "EngineVoice", 31 },
+	{ "All", kChannelAll }, { "AllExceptTheme", kChannelAllExceptTheme }, { "AllMusic", kChannelAllMusic },
+	{ "AllFX", kChannelAllFX }, { "AllAmbient", kChannelAllAmbient }, { "AllVoice", kChannelAllVoice }
+};
+
 // Where the channels of each kind begin, and the end of the last kind
 struct SoundChannelLayout {
+	uint16 firstAfterTheme;	// the first one AllExceptTheme stands for
 	uint16 firstMusic;
 	uint16 firstGlobal;
 	uint16 firstAmbient;
@@ -1116,25 +1357,39 @@ struct SoundChannelLayout {
 	uint16 end;
 };
 
-static const SoundChannelLayout kSoundChannelLayout = { 0, 6, 6, 14, 24, kNumSoundChannels };
-static const SoundChannelLayout kNancy22SoundChannelLayout = { 0, 3, 8, 16, 26, kNumSoundChannels };
-static const SoundChannelLayout kNancy24SoundChannelLayout = { 0, 3, 6, 14, 26, kNumSoundChannels };
+static const SoundChannelLayout kSoundChannelLayout = { 1, 0, 6, 6, 14, 24, kNumSoundChannels };
+static const SoundChannelLayout kNancy22SoundChannelLayout = { 1, 0, 3, 8, 16, 26, kNumSoundChannels };
+static const SoundChannelLayout kNancy24SoundChannelLayout = { 1, 0, 3, 6, 14, 26, kNumSoundChannels };
+static const SoundChannelLayout kNancy27SoundChannelLayout = { 1, 0, 3, 3, 11, 26, kNumSoundChannels };
+static const SoundChannelLayout kNancy29SoundChannelLayout = { 2, 0, 4, 4, 12, 28, kNancy29NumSoundChannels };
 
 static const SoundChannelLayout &getSoundChannelLayout() {
 	if (g_nancy->getGameType() <= kGameTypeNancy21) {
 		return kSoundChannelLayout;
 	} else if (g_nancy->getGameType() <= kGameTypeNancy23) {
 		return kNancy22SoundChannelLayout;
+	} else if (g_nancy->getGameType() <= kGameTypeNancy26) {
+		return kNancy24SoundChannelLayout;
+	} else if (g_nancy->getGameType() <= kGameTypeNancy28) {
+		return kNancy27SoundChannelLayout;
 	}
 
-	return kNancy24SoundChannelLayout;
+	return kNancy29SoundChannelLayout;
 }
 
 void pushSoundChannel(lua_State *L, uint16 channel) {
 	pushValue(L, kSoundChannelType, channel);
 }
 
+static bool findSoundChannel(const char *name, uint16 &result);
+
+// Nancy26 also names channels with strings ("UIFX")
 uint16 checkSoundChannel(lua_State *L, int index) {
+	uint16 channel = 0;
+	if (lua_type(L, index) == LUA_TSTRING && findSoundChannel(lua_tostring(L, index), channel)) {
+		return channel;
+	}
+
 	return *(const uint16 *)checkUserData(L, index, kSoundChannelType);
 }
 
@@ -1154,38 +1409,60 @@ bool isVoicePlaying() {
 	return false;
 }
 
-static int soundChannelIndex(lua_State *L) {
-	const char *name = luaL_checkstring(L, 2);
-
-	if (g_nancy->getGameType() >= kGameTypeNancy24) {
+static bool findSoundChannel(const char *name, uint16 &result) {
+	if (g_nancy->getGameType() >= kGameTypeNancy29) {
+		for (const SoundChannelName &channel : kNancy29SoundChannelNames) {
+			if (scumm_stricmp(channel.name, name) == 0) {
+				result = channel.channel;
+				return true;
+			}
+		}
+	} else if (g_nancy->getGameType() >= kGameTypeNancy27) {
+		for (const SoundChannelName &channel : kNancy27SoundChannelNames) {
+			if (scumm_stricmp(channel.name, name) == 0) {
+				result = channel.channel;
+				return true;
+			}
+		}
+	} else if (g_nancy->getGameType() >= kGameTypeNancy24) {
 		for (const SoundChannelName &channel : kNancy24SoundChannelNames) {
 			if (scumm_stricmp(channel.name, name) == 0) {
-				pushSoundChannel(L, channel.channel);
-				return 1;
+				result = channel.channel;
+				return true;
 			}
 		}
 	} else if (g_nancy->getGameType() >= kGameTypeNancy22) {
 		for (const SoundChannelName &channel : kNancy22SoundChannelNames) {
 			if (scumm_stricmp(channel.name, name) == 0) {
-				pushSoundChannel(L, channel.channel);
-				return 1;
+				result = channel.channel;
+				return true;
 			}
 		}
 	} else {
 		for (const SoundChannelName &channel : kSoundChannelNames) {
 			if (scumm_stricmp(channel.name, name) == 0) {
-				pushSoundChannel(L, channel.channel);
-				return 1;
+				result = channel.channel;
+				return true;
 			}
 		}
 
 		if (g_nancy->getGameType() >= kGameTypeNancy21 && scumm_stricmp(name, "AllExceptTheme") == 0) {
-			pushSoundChannel(L, kChannelAllExceptTheme);
-			return 1;
+			result = kChannelAllExceptTheme;
+			return true;
 		}
 	}
 
-	lua_pushnil(L);
+	return false;
+}
+
+static int soundChannelIndex(lua_State *L) {
+	uint16 channel = 0;
+	if (findSoundChannel(luaL_checkstring(L, 2), channel)) {
+		pushSoundChannel(L, channel);
+	} else {
+		lua_pushnil(L);
+	}
+
 	return 1;
 }
 
@@ -1199,7 +1476,7 @@ static void getChannelRange(uint16 channel, uint16 &first, uint16 &last) {
 		last = layout.end - 1;
 		break;
 	case kChannelAllExceptTheme:
-		first = 1;
+		first = layout.firstAfterTheme;
 		last = layout.end - 1;
 		break;
 	case kChannelAllMusic:
@@ -1332,6 +1609,8 @@ static int sceneIndex(lua_State *L) {
 		lua_pushinteger(L, context->getFrame());
 	} else if (key == "streamName") {
 		lua_pushstring(L, context->getStreamName().c_str());
+	} else if (key == "isGCThrottled") {
+		lua_pushboolean(L, context->isGCThrottled());
 	} else {
 		return indexFunctions(L);
 	}
@@ -1347,6 +1626,12 @@ static const char *const kSceneFunctionNames[] = {
 static int sceneNewIndex(lua_State *L) {
 	SceneContext *context = checkContext(L);
 	const char *key = luaL_checkstring(L, 2);
+
+	// Nancy31
+	if (strcmp(key, "isGCThrottled") == 0) {
+		context->setGCThrottled(lua_toboolean(L, 3) != 0);
+		return 0;
+	}
 
 	if (!lua_isfunction(L, 3)) {
 		return luaL_error(L, "Can only set functions to the Scene object");
@@ -1377,12 +1662,30 @@ static int sceneInclude(lua_State *L) {
 }
 
 // Scene:ChangeScene(stream, scene), which goes to the first frame of the scene
+// Nancy26 also takes Scene:ChangeScene(scene), (scene, frame) and
+// (stream, scene, frame); no stream stands for the one of the scene
 static int sceneChangeScene(lua_State *L) {
 	SceneContext *context = checkContext(L);
-	const char *streamName = luaL_checkstring(L, 2);
-	const char *sceneName = luaL_checkstring(L, 3);
+	const int top = lua_gettop(L);
 
-	context->changeScene(streamName, sceneName, 0);
+	Common::String streamName;
+	Common::String sceneName;
+	int frame = 0;
+
+	if (top == 2 && g_nancy->getGameType() >= kGameTypeNancy26) {
+		sceneName = luaL_checkstring(L, 2);
+	} else if (top == 3 && lua_type(L, 3) == LUA_TNUMBER) {
+		sceneName = luaL_checkstring(L, 2);
+		frame = luaL_checkint(L, 3);
+	} else {
+		streamName = luaL_checkstring(L, 2);
+		sceneName = luaL_checkstring(L, 3);
+		if (top >= 4) {
+			frame = luaL_checkint(L, 4);
+		}
+	}
+
+	context->changeScene(streamName, sceneName, (uint16)frame);
 	lua_pushboolean(L, true);
 	return 1;
 }
@@ -1400,6 +1703,18 @@ static bool readStreamLifetime(const Common::String &lifetime, State::StreamFlag
 	}
 
 	return true;
+}
+
+// A stream that keeps the input goes in front of the frontmost stream. Nancy19
+// to Nancy20 keep the streams in an order of their own, where it goes a step in
+// front and any other one goes with the main stream, and draw each place there
+// as a layer, e.g. the journal of Lights, Camera, Curses over the scene behind
+// it. From Resorting to Danger on, it goes 10 in front, which is more than the
+// z of a record spans there, e.g. the scrapbook of Nancy25, and any other
+// stream shares the z of the stream that began it.
+static int32 getCapturingStreamZOffset() {
+	const State::SceneStreamManager &streams = NancySceneState.getStreams();
+	return streams.getFrontZOffset() + 10 - streams.getRunningZOffset();
 }
 
 // Scene:BeginStream(name, scene, frame, lifetime, capturesInput, runsFirst), or
@@ -1429,18 +1744,22 @@ static int sceneBeginStream(lua_State *L) {
 			return luaL_argerror(L, 2, "ends field must be \"manual\", \"withScene\" or \"withStream\"");
 		}
 
-		// TODO: "restartParent" and "isUI", which no script sets
+		// TODO: "isUI", which no script sets
 		readField(L, 2, "captureInput", flags.capturesInput);
+		readField(L, 2, "restartParent", flags.restartsParent);
 
-		// Before Nancy24, a stream is a step closer than the one that began it.
-		// From then on, a stream that keeps the input goes 10 in front of the
-		// frontmost stream, which is more than the z of a record spans, and any
-		// other one shares the z of the stream that began it.
-		if (g_nancy->getGameType() < kGameTypeNancy24) {
-			flags.zOffset = 1;
+		if (g_nancy->getGameType() >= kGameTypeNancy26) {
+			// Nancy26 places streams by a z of their own
+#ifdef ENABLE_NANCY_V5
+			readField(L, 2, "z", flags.z);
+			readField(L, 2, "inVP", flags.isInViewport);
+			readField(L, 2, "save", flags.isSaved);
+			if (flags.capturesInput) {
+				flags.z = NancySceneState.getStreams().getCapturingZ(flags.z, flags.isInViewport);
+			}
+#endif
 		} else if (flags.capturesInput) {
-			const State::SceneStreamManager &streams = NancySceneState.getStreams();
-			flags.zOffset = streams.getFrontZOffset() + 10 - streams.getRunningZOffset();
+			flags.zOffset = getCapturingStreamZOffset();
 		}
 	} else {
 		name = luaL_checkstring(L, 2);
@@ -1455,11 +1774,21 @@ static int sceneBeginStream(lua_State *L) {
 		luaL_checktype(L, 7, LUA_TBOOLEAN);
 		flags.capturesInput = lua_toboolean(L, 6) != 0;
 		flags.runsFirst = lua_toboolean(L, 7) != 0;
+
+		if (flags.capturesInput && g_nancy->getGameType() < kGameTypeNancy26) {
+			flags.zOffset = getCapturingStreamZOffset();
+		}
 	}
 
 	State::SceneStreamManager &streams = NancySceneState.getStreams();
 	const bool isNew = !streams.isRunning(name);
 	streams.begin(name, sceneName, (uint16)frame, flags);
+
+	// Resorting to Danger loads the scene of the new stream right away: the
+	// scripts send a message to it by the name Streams:GetScene() gives next
+	if (isNew && g_nancy->getGameType() == kGameTypeNancyDossier2) {
+		streams.loadNow(name);
+	}
 
 	lua_pushboolean(L, isNew);
 	return 1;
@@ -1505,6 +1834,39 @@ static int sceneEndStream(lua_State *L) {
 
 	lua_pushboolean(L, wasRunning);
 	return 1;
+}
+
+// Scene:PauseStream(name) and Scene:ResumeStream(name), Lights, Camera, Curses.
+// No name, or the one of the stream of the script, is that stream. Returns
+// whether there is such a stream.
+static int requestStreamPause(lua_State *L, bool isPaused) {
+	SceneContext *context = checkContext(L);
+	const Common::String name = luaL_optstring(L, 2, "");
+
+	SceneContext *scene = context;
+	if (!name.empty() && !name.equalsIgnoreCase(context->getStreamName())) {
+		if (name.equalsIgnoreCase(State::SceneStreamManager::getMainStreamName())) {
+			scene = NancySceneState.getScriptScene();
+		} else {
+			State::SceneStream *stream = NancySceneState.getStreams().find(name);
+			scene = stream ? stream->getScriptScene() : nullptr;
+		}
+	}
+
+	if (scene) {
+		scene->requestStreamPause(isPaused);
+	}
+
+	lua_pushboolean(L, scene != nullptr);
+	return 1;
+}
+
+static int scenePauseStream(lua_State *L) {
+	return requestStreamPause(L, true);
+}
+
+static int sceneResumeStream(lua_State *L) {
+	return requestStreamPause(L, false);
 }
 
 // What "for key, ar in Scene:ARs(direction)" calls for every round: gives the
@@ -1581,7 +1943,8 @@ static int streamsGetFrame(lua_State *L) {
 // Streams:GetStreams(withUI), Nancy21: the names of the running streams, the
 // main stream among them. The one of the UI is only in there when asked for.
 static int streamsGetStreams(lua_State *L) {
-	const bool withUI = lua_toboolean(L, 2) != 0;
+	// Nancy26 lists them all
+	const bool withUI = lua_toboolean(L, 2) != 0 || g_nancy->getGameType() >= kGameTypeNancy26;
 
 	Common::Array<Common::String> names;
 	NancySceneState.getStreams().getStreamNames(names, withUI);
@@ -1633,6 +1996,8 @@ static const luaL_Reg kSceneFunctions[] = {
 	{ "Include", sceneInclude },
 	{ "BeginStream", sceneBeginStream },
 	{ "EndStream", sceneEndStream },
+	{ "PauseStream", scenePauseStream },
+	{ "ResumeStream", sceneResumeStream },
 	{ "ChangeScene", sceneChangeScene },
 	{ "GraphNode", sceneGraphNode },
 	{ "TransferChild", sceneTransferChild },
@@ -1651,7 +2016,7 @@ static const luaL_Reg kSceneFunctions[] = {
 };
 
 // Hands a message to the scene or the record it is for, or else to the UI.
-// Returns whether a scene or a record took it.
+// Returns whether any of them took it.
 static bool deliverMessage(lua_State *L, const char *actionName, UI::NDUI::Action &action) {
 	// The targets that answer do so to the control whose event is being handled
 	UI::NDUI::Manager *ui = NancySceneState.getNDUI();
@@ -1684,7 +2049,9 @@ static bool deliverMessage(lua_State *L, const char *actionName, UI::NDUI::Actio
 	}
 
 	if (!hasReceiver && ui) {
-		ui->takeAction(action);
+		// Scripts go by whether the UI took it: the dialog that dims the screen
+		// stops disabling panels at the first one that didn't
+		wasTaken = ui->takeAction(action);
 	}
 
 	return wasTaken;
@@ -1762,6 +2129,60 @@ static int playerRemoveInventoryItem(lua_State *L) {
 	return 0;
 }
 
+// The items of a character, in the order the inventory shows them
+static Common::Array<int16> getCharacterItems(uint character) {
+	if (character == g_nancy->getPlayerCharacter()) {
+		return NancySceneState.getInventoryOrder();
+	}
+
+	const PlayerCharacterData *playerChar = (const PlayerCharacterData *)NancySceneState.getPuzzleData(PlayerCharacterData::getTag());
+	if (!playerChar || character >= playerChar->inventories.size() || !playerChar->inventories[character].isValid) {
+		return Common::Array<int16>();
+	}
+
+	return playerChar->inventories[character].order;
+}
+
+// Player:ClearInventory([character]), Resorting to Danger: takes away every item
+static int playerClearInventory(lua_State *L) {
+	const uint character = checkCharacter(L, 2);
+
+	const INVD *inventory = GetEngineData(INVD);
+	if (inventory) {
+		for (const INVD::Item &item : inventory->items) {
+			if (NancySceneState.hasCharacterItem(character, item.id) == g_nancy->_true) {
+				NancySceneState.removeItemFromCharacterInventory(character, item.id);
+			}
+		}
+	}
+
+	return 0;
+}
+
+// Player:GetInventoryIndex(item[, character]), Resorting to Danger: where the
+// item is in the inventory, counted from 1, or 0 when it isn't there
+static int playerGetInventoryIndex(lua_State *L) {
+	const int16 itemID = checkInventoryItem(L, 2);
+	const Common::Array<int16> items = getCharacterItems(checkCharacter(L, 3));
+
+	int index = 0;
+	for (uint i = 0; i < items.size(); ++i) {
+		if (items[i] == itemID) {
+			index = i + 1;
+			break;
+		}
+	}
+
+	lua_pushinteger(L, index);
+	return 1;
+}
+
+// Player:GetInventorySize([character]), Resorting to Danger: how many items there are
+static int playerGetInventorySize(lua_State *L) {
+	lua_pushinteger(L, getCharacterItems(checkCharacter(L, 2)).size());
+	return 1;
+}
+
 // The journal and the task list are filled by scripts, which hand out an entry
 // when its conditions hold. Every entry is handed out once per character; the UI
 // only shows the ones of the character being played.
@@ -1804,46 +2225,34 @@ static int playerAddJournalEntry(lua_State *L) {
 	return 0;
 }
 
-// Nancy24 tells whether a task is done with a completion function of the
-// scripts, in place of a flag. The functions belong to the Lua state of the
-// scene that gave them, which is the scene of the task list stream, and are
-// dropped when that scene goes away.
-struct TaskCompletion {
-	SceneContext *context;
-	uint character;
-	Common::String text;
-	int ref;
-};
-
-static Common::Array<TaskCompletion> s_taskCompletions;
-
 static void setTaskCompletion(lua_State *L, int index, uint character, const Common::String &text) {
 	SceneContext *context = LuaState::getContext(L);
 	if (!context) {
 		return;
 	}
 
-	for (uint i = 0; i < s_taskCompletions.size(); ++i) {
-		const TaskCompletion &completion = s_taskCompletions[i];
+	Common::Array<State::Scene::TaskCompletion> &completions = NancySceneState.getTaskCompletions();
+	for (uint i = 0; i < completions.size(); ++i) {
+		const State::Scene::TaskCompletion &completion = completions[i];
 		if (completion.character == character && completion.text.equalsIgnoreCase(text)) {
 			luaL_unref(completion.context->getLua(), LUA_REGISTRYINDEX, completion.ref);
-			s_taskCompletions.remove_at(i);
+			completions.remove_at(i);
 			break;
 		}
 	}
 
-	TaskCompletion completion;
+	State::Scene::TaskCompletion completion;
 	completion.context = context;
 	completion.character = character;
 	completion.text = text;
 	lua_pushvalue(L, index);
 	completion.ref = luaL_ref(L, LUA_REGISTRYINDEX);
-	s_taskCompletions.push_back(completion);
+	completions.push_back(completion);
 }
 
 bool isTaskComplete(const Common::String &text) {
 	const uint character = g_nancy->getPlayerCharacter();
-	for (const TaskCompletion &completion : s_taskCompletions) {
+	for (const State::Scene::TaskCompletion &completion : NancySceneState.getTaskCompletions()) {
 		if (completion.character != character || !completion.text.equalsIgnoreCase(text)) {
 			continue;
 		}
@@ -1863,9 +2272,10 @@ bool isTaskComplete(const Common::String &text) {
 }
 
 void forgetTaskCompletions(SceneContext *context) {
-	for (uint i = 0; i < s_taskCompletions.size();) {
-		if (s_taskCompletions[i].context == context) {
-			s_taskCompletions.remove_at(i);
+	Common::Array<State::Scene::TaskCompletion> &completions = NancySceneState.getTaskCompletions();
+	for (uint i = 0; i < completions.size();) {
+		if (completions[i].context == context) {
+			completions.remove_at(i);
 		} else {
 			++i;
 		}
@@ -2081,6 +2491,9 @@ static const luaL_Reg kPlayerFunctions[] = {
 	{ "HasInventoryItem", playerHasInventoryItem },
 	{ "AddInventoryItem", playerAddInventoryItem },
 	{ "RemoveInventoryItem", playerRemoveInventoryItem },
+	{ "ClearInventory", playerClearInventory },
+	{ "GetInventoryIndex", playerGetInventoryIndex },
+	{ "GetInventorySize", playerGetInventorySize },
 	{ "AddJournalEntry", playerAddJournalEntry },
 	{ "AddTask", playerAddTask },
 	{ "LoadTaskFlag", playerLoadTaskFlag },
@@ -2130,11 +2543,13 @@ static const MessageActionName kMessageActionNames[] = {
 	{ "collapse", UI::NDUI::kActionCollapse },
 	{ "toggleCollapsed", UI::NDUI::kActionToggleCollapsed },
 	{ "getValue", UI::NDUI::kActionQuery },
+	{ "getText", UI::NDUI::kActionGetText },
 	{ "showItem", UI::NDUI::kActionShowItem },
 	{ "hideItem", UI::NDUI::kActionHideItem },
 	{ "cycleFocus", UI::NDUI::kActionCycleFocus },
 	{ "beginFlash", UI::NDUI::kActionBeginFlash },
-	{ "endFlash", UI::NDUI::kActionEndFlash }
+	{ "endFlash", UI::NDUI::kActionEndFlash },
+	{ "setLocation", UI::NDUI::kActionSetLocation }
 };
 
 // Message:Send(action, target[, value[, text[, isTextKey]]])
@@ -2189,10 +2604,18 @@ static int messageEncodeRect(lua_State *L) {
 	return 1;
 }
 
+// Message:DecodeRect(value), Lights, Camera, Curses: the rect EncodeRect
+// made the value out of
+static int messageDecodeRect(lua_State *L) {
+	pushRect(L, ScriptRect(UI::NDUI::decodeRect(luaL_checknumber(L, 2))));
+	return 1;
+}
+
 static const luaL_Reg kMessageFunctions[] = {
 	{ "__index", indexFunctions },
 	{ "Send", messageSend },
 	{ "EncodeRect", messageEncodeRect },
+	{ "DecodeRect", messageDecodeRect },
 	{ nullptr, nullptr }
 };
 
@@ -2204,7 +2627,9 @@ static int viewportIndex(lua_State *L) {
 	if (key == "size") {
 		const VIEW *viewport = GetEngineData(VIEW);
 		assert(viewport);
-		pushRect(L, ScriptRect(0, 0, viewport->screenPosition.width(), viewport->screenPosition.height()));
+		const ScriptBootData *boot = (const ScriptBootData *)g_nancy->getEngineData("ScriptBootData");
+		const int uiHeight = boot ? boot->viewportUIHeight : 0;
+		pushRect(L, ScriptRect(0, 0, viewport->screenPosition.width(), viewport->screenPosition.height() - uiHeight));
 		return 1;
 	} else if (key == "location") {
 		// Where the viewport is on the screen
@@ -2223,9 +2648,14 @@ static const luaL_Reg kViewportFunctions[] = {
 	{ nullptr, nullptr }
 };
 
-// Log:Write(text)
+// Log:Write(text), or from Nancy26 on, Log:Write(location, text)
 static int logWrite(lua_State *L) {
-	debugC(1, kDebugScene, "Script: %s", luaL_checkstring(L, 2));
+	if (lua_gettop(L) >= 3) {
+		debugC(1, kDebugScene, "Script: %s: %s", luaL_checkstring(L, 2), luaL_checkstring(L, 3));
+	} else {
+		debugC(1, kDebugScene, "Script: %s", luaL_checkstring(L, 2));
+	}
+
 	return 0;
 }
 
@@ -2237,6 +2667,57 @@ static int logAssert(lua_State *L) {
 		lua_pop(L, 1);
 	}
 
+	return 0;
+}
+
+// Formats the parameters from index 2 on with string.format, and leaves the
+// text, or the error when formatting failed, on the stack
+static bool formatLogText(lua_State *L) {
+	const int top = lua_gettop(L);
+	lua_getglobal(L, "string");
+	lua_getfield(L, -1, "format");
+	lua_remove(L, -2);
+	for (int i = 2; i <= top; ++i) {
+		lua_pushvalue(L, i);
+	}
+
+	return lua_pcall(L, top - 1, 1, 0) == 0;
+}
+
+// Log:Format(format, ...), Nancy31: writes down the text string.format makes
+static int logFormat(lua_State *L) {
+	if (!formatLogText(L)) {
+		debugC(1, kDebugScene, "Script warning: Log:Format: Failed string format: %s", lua_tostring(L, -1));
+		return 0;
+	}
+
+	luaL_where(L, 1);
+	debugC(1, kDebugScene, "Script: %s%s", lua_tostring(L, -1), lua_tostring(L, -2));
+	return 0;
+}
+
+// Log:Stack(format, ...), Nancy31: writes down the formatted text with the
+// stack traceback of the script that called it
+static int logStack(lua_State *L) {
+	if (!formatLogText(L)) {
+		debugC(1, kDebugScene, "Script warning: Log:Stack: Failed string format: %s", lua_tostring(L, -1));
+		return 0;
+	}
+
+	const int textIndex = lua_gettop(L);
+	lua_getglobal(L, "debug");
+	if (lua_istable(L, -1)) {
+		lua_getfield(L, -1, "traceback");
+		lua_remove(L, -2);
+		lua_pushvalue(L, textIndex);
+		lua_pushinteger(L, 2);
+		if (lua_pcall(L, 2, 1, 0) != 0) {
+			debugC(1, kDebugScene, "Script warning: Log:Stack: Failed debug traceback: %s", lua_tostring(L, -1));
+			return 0;
+		}
+	}
+
+	debugC(1, kDebugScene, "Script: %s", lua_isstring(L, -1) ? lua_tostring(L, -1) : lua_tostring(L, textIndex));
 	return 0;
 }
 
@@ -2278,11 +2759,14 @@ static int logAddManager(lua_State *L) {
 static const luaL_Reg kLogFunctions[] = {
 	{ "__index", indexFunctions },
 	{ "Write", logWrite },
+	{ "WriteNaked", logWrite },	// Resorting to Danger: without the time in front
 	{ "Assert", logAssert },
 	{ "Watch", logWatch },
 	{ "Clear", logClear },
 	{ "ShowWarning", logShowWarning },
 	{ "AddManager", logAddManager },
+	{ "Format", logFormat },
+	{ "Stack", logStack },
 	{ nullptr, nullptr }
 };
 
@@ -2373,8 +2857,21 @@ static int autotextShowCC(lua_State *L) {
 	return 1;
 }
 
+// Autotext:SafeGet(key), Nancy31: the text of a key, or a note that it is missing
+static int autotextSafeGet(lua_State *L) {
+	const char *key = luaL_checkstring(L, 2);
+	Common::String text;
+	if (!findText(key, text)) {
+		text = Common::String::format("Missing autotext: '%s'", key);
+	}
+
+	lua_pushstring(L, text.c_str());
+	return 1;
+}
+
 static const luaL_Reg kAutotextFunctions[] = {
 	{ "__index", autotextIndex },
+	{ "SafeGet", autotextSafeGet },
 	{ "ShowCC", autotextShowCC },
 	{ "RemoveCC", autotextRemoveCC },
 	{ nullptr, nullptr }

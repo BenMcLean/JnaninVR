@@ -78,7 +78,8 @@ static const NamedValue kEventNames[] = {
 	{ "hide", UI::NDUI::kEventHide },
 	{ "load", UI::NDUI::kEventUpdate },
 	{ "enable", UI::NDUI::kEventEnable },
-	{ "disable", UI::NDUI::kEventDisable }
+	{ "disable", UI::NDUI::kEventDisable },
+	{ "setLocation", UI::NDUI::kEventSetLocation }
 };
 
 static const NamedValue kInitialStates[] = {
@@ -215,7 +216,7 @@ static void readRectField(lua_State *L, int tableIndex, const char *name, Script
 	}
 }
 
-static void readPointField(lua_State *L, int tableIndex, const char *name, ScriptPoint &point) {
+static void readPointField(lua_State *L, int tableIndex, const char *name, Common::Point32 &point) {
 	if (pushField(L, tableIndex, name)) {
 		if (!readPoint(L, -1, point)) {
 			luaL_error(L, "field %s must be a point", name);
@@ -487,6 +488,12 @@ static int panelAddBg(lua_State *L) {
 	setEventHandler(L, 2, panel->getBackground());
 
 	panel->place();
+
+	// The panel takes the whole onScreen rect, but its background is drawn at the
+	// size of its picture. Dossier2's hint dialog puts a picture of 452x229 in a
+	// rect of 468x241, and places its buttons on the ones in the picture.
+	panel->getBackground()->fitToPicture();
+
 	panel->registerGraphics();
 	return 0;
 }
@@ -504,7 +511,7 @@ static int panelAddButton(lua_State *L) {
 	writeControl(L, 2, kAlignCenter, data);
 	writeOverlay(L, 2, "foregroundOverlay", data);
 
-	ScriptPoint pressedOffset;
+	Common::Point32 pressedOffset;
 	readPointField(L, 2, "pressedOffset", pressedOffset);
 	data.writeSint32LE(pressedOffset.x);
 	data.writeSint32LE(pressedOffset.y);
@@ -661,7 +668,7 @@ static int newPanel(lua_State *L, byte kind) {
 	int32 initialState = UI::NDUI::kStartVisible;
 	int32 primaryOrder = 0;
 	int32 secondaryOrder = 0;
-	ScriptPoint spacing;
+	Common::Point32 spacing;
 	ScriptRect margins;
 	uint32 color = 0;
 

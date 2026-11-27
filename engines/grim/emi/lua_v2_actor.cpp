@@ -159,22 +159,6 @@ void Lua_V2::GetActorWalkRate() {
 	lua_pushnumber(actor->getWalkRate() * 0.3048780560493469);
 }
 
-void Lua_V2::SetActorTurnRate() {
-	lua_Object actorObj = lua_getparam(1);
-	lua_Object rateObj = lua_getparam(2);
-
-	if (!lua_isuserdata(actorObj) || lua_tag(actorObj) != MKTAG('A','C','T','R'))
-		return;
-	if (!lua_isnumber(rateObj))
-		return;
-
-	Actor *actor = getactor(actorObj);
-	float rate = lua_getnumber(rateObj); // FIXME verify negate values of rate
-
-	// special handling of value 1 only used for voodoo chair
-	actor->setTurnRate((rate == 1) ? 100 : rate);
-}
-
 void Lua_V2::LockChoreSet() {
 	lua_Object choreObj = lua_getparam(1);
 
@@ -382,18 +366,8 @@ void Lua_V2::AdvanceChore() {
 	int chore = lua_getuserdata(choreObj);
 	float time = lua_getnumber(timeObj);
 	Chore *c = EMIChore::getPool().getObject(chore);
-	if (c) {
-		if (!c->isPlaying()) {
-			warning("AdvanceChore() called on stopped chore %s (%s)",
-					c->getName(), c->getOwner()->getFilename().c_str());
-			if (c->isLooping()) {
-				c->getOwner()->playChoreLooping(c->getName());
-			} else {
-				c->getOwner()->playChore(c->getName());
-			}
-		}
+	if (c && c->isPlaying())
 		c->advance(time * 1000);
-	}
 }
 
 // TODO: Implement, verify, and rename parameters
@@ -937,9 +911,7 @@ void Lua_V2::SetActorFOV() {
 
 	if (lua_isnumber(fovObj)) {
 		float fov = lua_getnumber(fovObj);
-		// FIXME: implement missing code
-		//actor->func(fov); // cos(fov * some tuntime val * 0.5)
-		warning("Lua_V2::SetActorFOV: implement opcode. actor: %s, param: %f", actor->getName().c_str(), fov);
+		actor->setFOV(fov);
 	}
 }
 
@@ -1060,10 +1032,7 @@ void Lua_V2::WalkActorVector() {
 
 	Math::Angle yaw = cameraYaw + adjustYaw;
 
-	// set the new direction or walk forward
-	if (actor2->getYaw() != yaw)
-		actor2->turnTo(0, yaw, 0, true);
-	actor2->walkForward();
+	actor2->walkVector(yaw);
 }
 
 void Lua_V2::EnableActorPuck() {
@@ -1076,10 +1045,8 @@ void Lua_V2::EnableActorPuck() {
 	if (!actor)
 		return;
 
-	bool enable = getbool(2);
-
-	// FIXME: Implement.
-	warning("Lua_V2::EnableActorPuck: stub, actor: %s enable: %s", actor->getName().c_str(), enable ? "TRUE" : "FALSE");
+	bool enable = (int)lua_getnumber(lua_getparam(2)) != 0;
+	actor->setSmoothTurns(enable);
 }
 
 // Helper function, not called from LUA directly

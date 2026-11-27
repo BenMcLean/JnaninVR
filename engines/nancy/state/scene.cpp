@@ -54,6 +54,9 @@
 #include "engines/nancy/script/records.h"
 #include "engines/nancy/script/scenecontext.h"
 #endif
+#ifdef ENABLE_NANCY_V5
+#include "engines/nancy/script/v5/gamefunctions.h"
+#endif
 
 namespace Common {
 DECLARE_SINGLETON(Nancy::State::Scene);
@@ -522,21 +525,25 @@ byte Scene::getPlayerTOD() const {
 	}
 }
 
-void Scene::addItemToInventory(int16 id) {
+void Scene::addItemToInventory(int16 id, bool isAddedToFront) {
 	if (id == -1) {
 		return;
 	}
 
 	if (_flags.items[id] == g_nancy->_false) {
 		_flags.items[id] = g_nancy->_true;
+		++_inventoryChangeCount;
 		if (_flags.heldItem == id) {
 			setHeldItem(-1);
 		}
 
-		g_nancy->_sound->playSound("BUOK");
+		// Nancy26's scripts play their own sounds and show the items themselves
+		if (g_nancy->getGameType() < kGameTypeNancy26) {
+			g_nancy->_sound->playSound("BUOK");
 
-		if (_ndui) {
-			_ndui->showInventoryItem(id, true);
+			if (_ndui) {
+				_ndui->showInventoryItem(id, true);
+			}
 		}
 
 		if (g_nancy->getGameType() <= kGameTypeNancy9) {
@@ -547,7 +554,12 @@ void Scene::addItemToInventory(int16 id) {
 			// inserted at the front, except that when the UIIV chunk opts in
 			// (appendItemsWhileOpen) an item added while the popup is open goes
 			// to the end. That's how the most recently dropped item ends up last.
-			bool addToBack = false;
+			bool addToBack = g_nancy->getGameType() >= kGameTypeNancy26;
+			const ScriptBootData *scriptBoot = (const ScriptBootData *)g_nancy->getEngineData("ScriptBootData");
+			if (scriptBoot && !scriptBoot->isInventoryAddedToFront) {
+				addToBack = true;
+			}
+
 			if (_inventoryPopup.isOpen()) {
 				const UIIV *uiivData = GetEngineData(UIIV);
 				addToBack = uiivData && uiivData->appendItemsWhileOpen;
@@ -560,7 +572,7 @@ void Scene::addItemToInventory(int16 id) {
 					break;
 				}
 			}
-			if (addToBack) {
+			if (addToBack && !isAddedToFront) {
 				order.push_back(id);
 			} else {
 				order.insert_at(0, id);
@@ -582,6 +594,7 @@ void Scene::removeItemFromInventory(int16 id, bool pickUp) {
 
 	if (_flags.items[id] == g_nancy->_true || getHeldItem() == id) {
 		_flags.items[id] = g_nancy->_false;
+		++_inventoryChangeCount;
 
 		// Unlike adding an item, this is silent: the inventory UI plays the
 		// click itself when the player takes an item out
@@ -591,7 +604,7 @@ void Scene::removeItemFromInventory(int16 id, bool pickUp) {
 			setHeldItem(-1);
 		}
 
-		if (_ndui) {
+		if (_ndui && g_nancy->getGameType() < kGameTypeNancy26) {
 			_ndui->showInventoryItem(id, false);
 		}
 
@@ -796,6 +809,10 @@ void Scene::setCharacterItemDisabledState(uint characterIndex, int16 id, byte st
 }
 
 void Scene::setHeldItem(int16 id) {
+	if (id != _flags.heldItem) {
+		++_heldItemChangeCount;
+	}
+
 	_flags.heldItem = id; g_nancy->_cursor->setCursorItemID(id);
 }
 
@@ -1327,7 +1344,7 @@ void Scene::setLogicCondition(int16 label, byte flag) {
 			label -= 2000;
 		}
 
-		if (label > kEvNoEvent && (uint)label < 30) {
+		if ((uint)label < 30) {
 			_flags.logicConditions[label].flag = flag;
 			_flags.logicConditions[label].timestamp = g_nancy->getTotalPlayTime();
 		}
@@ -1464,11 +1481,15 @@ bool Scene::changePlayerCharacter(uint characterIndex) {
 }
 
 void Scene::showInventoryButtons() {
-	// The most recent items come first
+	// Each item shown goes first, or last in the games that put new items last,
+	// so the buttons come out in the order of the list
 	const Common::Array<int16> &order = _inventoryBox.getOrder();
-	for (int i = (int)order.size() - 1; i >= 0; --i) {
-		if (order[i] != -1 && _flags.items[order[i]] == g_nancy->_true) {
-			_ndui->showInventoryItem(order[i], true);
+	const ScriptBootData *scriptBoot = (const ScriptBootData *)g_nancy->getEngineData("ScriptBootData");
+	const bool isAddedLast = scriptBoot && !scriptBoot->isInventoryAddedToFront;
+	for (uint i = 0; i < order.size(); ++i) {
+		const int16 id = isAddedLast ? order[i] : order[order.size() - 1 - i];
+		if (id != -1 && _flags.items[id] == g_nancy->_true) {
+			_ndui->showInventoryItem(id, true);
 		}
 	}
 }
@@ -1744,13 +1765,16 @@ void Scene::synchronize(Common::Serializer &ser) {
 	}
 
 #ifdef ENABLE_NANCY_V4
-	// Nancy20 has scenes that go by name, which no saved game of the earlier
-	// games can be in
-	if (g_nancy->getGameType() >= kGameTypeNancy20) {
+	// Scenes can go by name from Lights, Camera, Curses on; no saved game of
+	// the earlier games can be in one
+	if (g_nancy->getGameType() >= kGameTypeNancyDossier1) {
 		ser.syncString(_scriptSceneName);
 
-		// The scene gets loaded again below, from nextScene and this name
-		_nextScriptSceneName = _scriptSceneName;
+		// The scene gets loaded again below, from nextScene and this name. A save
+		// made as the scene changes leaves the name of the next scene alone.
+		if (ser.isLoading()) {
+			_nextScriptSceneName = _scriptSceneName;
+		}
 	}
 #endif
 
@@ -1944,6 +1968,10 @@ void Scene::synchronize(Common::Serializer &ser) {
 			}
 		}
 
+		if (g_nancy->getGameType() == kGameTypeNancyDossier1) {
+			restoreSharedProfileValues(*(ScriptSavedData *)getPuzzleData(ScriptSavedData::getTag()));
+		}
+
 		auto *bootSummary = GetEngineData(BSUM);
 		if (ser.getVersion() < 11 && bootSummary && bootSummary->endOfDayFlag != kEvNoEvent) {
 			// Older saves only have the day in the day value
@@ -2015,7 +2043,9 @@ UI::Clock *Scene::getClock() {
 void Scene::init() {
 	// A design may have been picked before the game itself started, so refresh
 	// the engine data the widgets below are built from
-	if (g_nancy->getGameType() >= kGameTypeNancy15) {
+	// Nancy26 has no player characters to pick from
+	const PCUI *pcui = GetEngineData(PCUI);
+	if (g_nancy->getGameType() >= kGameTypeNancy15 && (!pcui || !pcui->characters.empty())) {
 		g_nancy->setPlayerCharacter(g_nancy->getPlayerCharacter());
 	}
 
@@ -2053,7 +2083,7 @@ void Scene::init() {
 		changeScene(bootSummary->adScene);
 		ConfMan.removeKey("load_ad", Common::ConfigManager::kTransientDomain);
 		_isRunningAd = true;
-	} else {
+	} else if (!startNewProfileGame()) {
 		changeScene(bootSummary->firstScene);
 	}
 
@@ -2152,6 +2182,10 @@ PuzzleData *Scene::getPuzzleData(const uint32 tag) {
 		PuzzleData *newData = makePuzzleData(tag);
 		if (newData) {
 			_puzzleData.setVal(tag, newData);
+		}
+
+		if (tag == ScriptSavedData::getTag() && newData) {
+			restoreSharedProfileValues(*(ScriptSavedData *)newData);
 		}
 
 		return newData;
@@ -2284,6 +2318,7 @@ void Scene::load(bool fromSaveFile) {
 	}
 
 	_timers.sceneTime = 0;
+	_skippedMovieFlags.clear();
 	g_nancy->_sound->clearListenerPositionOverride();
 	g_nancy->_sound->recalculateSoundEffects();
 
@@ -2314,12 +2349,21 @@ void Scene::load(bool fromSaveFile) {
 // Nancy19 scenes are Lua scripts. A script makes the records of its scene when
 // it is run, the first of which names the background.
 void Scene::loadScriptedScene(bool fromSaveFile) {
+	const bool isUINew = fromSaveFile || !_scriptScene;
+	if (!fromSaveFile) {
+		runSceneEndScript();
+	}
+
 	// A scene that goes by name has no number; see _nextScriptSceneName
 	const Common::String sceneName = _nextScriptSceneName.empty() ?
 		Common::String::format("s%u", _sceneState.nextScene.sceneID) : _nextScriptSceneName;
 
-	Script::SceneContext *scriptScene = new Script::SceneContext("MainStream", sceneName, _sceneState.nextScene.frameID, 0);
-	if (!scriptScene->load()) {
+	Script::SceneContext *scriptScene = new Script::SceneContext(SceneStreamManager::getMainStreamName(), sceneName, _sceneState.nextScene.frameID, 0);
+	_streams.beginSceneLoad(scriptScene);
+	const bool isLoaded = scriptScene->load();
+	_streams.endSceneLoad();
+
+	if (!isLoaded) {
 		// A scene that can't be loaded leaves the player where they are
 		warning("Failed to load scene %s", sceneName.c_str());
 		delete scriptScene;
@@ -2342,6 +2386,13 @@ void Scene::loadScriptedScene(bool fromSaveFile) {
 
 	delete _scriptScene;
 	_scriptScene = scriptScene;
+
+	// Nancy26 puts the background at the bottom of the main stream's band
+	if (g_nancy->getGameType() >= kGameTypeNancy26) {
+		_viewport.setZOrder(Script::RecordGraphic::getBackgroundZOrder(_scriptScene->getZOffset()));
+	}
+
+	_viewport.setExactZ(Script::RecordGraphic::getBackgroundExactZ());
 
 	g_nancy->_graphics->suppressNextDraw();
 
@@ -2374,6 +2425,7 @@ void Scene::loadScriptedScene(bool fromSaveFile) {
 	summary->setBackground(hasBackground ? &_viewport : nullptr);
 
 	_timers.sceneTime = 0;
+	_skippedMovieFlags.clear();
 	g_nancy->_sound->clearListenerPositionOverride();
 
 	// Only numbered scenes are counted, since the others have no number to count
@@ -2383,9 +2435,22 @@ void Scene::loadScriptedScene(bool fromSaveFile) {
 
 	if (_ndui) {
 		_ndui->onSceneChange(_sceneState.currentScene.sceneID);
+		_ndui->requestAutosave();
+
+		// Lights, Camera, Curses keeps its UI when a profile gets loaded or a new
+		// game starts, and the OnSceneEnd script of the main menu sets the score,
+		// which otherwise only shows once it changes. Here the UI is made anew.
+		if (isUINew && g_nancy->getGameType() == kGameTypeNancyDossier1) {
+			ScriptValueData *values = (ScriptValueData *)getPuzzleData(ScriptValueData::getTag());
+			const int32 score = values ? values->values.getValOrDefault("uiScore", 0) : 0;
+			_ndui->takeAction(UI::NDUI::kActionSetText, "TotalScore", Common::String::format("%d", score));
+		}
 	}
 
 	_streams.changeEnvironment(summary->getEnvironment());
+
+	// The profile that was loaded or made waits for the records of this scene
+	_isProfileChangePending = g_nancy->_profile.isNewProfileGame || g_nancy->_profile.hasPendingPopup;
 
 	_state = kStartSound;
 }
@@ -2394,12 +2459,101 @@ void Scene::loadScriptedScene(bool fromSaveFile) {
 void Scene::processMainStream() {
 #ifdef ENABLE_NANCY_V4
 	if (_scriptScene) {
-		_scriptScene->run(_frameSeconds);
+		_scriptScene->run(_isGamePaused ? 0.0 : _frameSeconds);
+
+		if (_isProfileChangePending && _scriptScene->getTime() > 0.0) {
+			finishProfileChange();
+		}
+
 		return;
 	}
 #endif
 
 	_actionManager.processActionRecords();
+}
+
+#ifdef ENABLE_NANCY_V4
+// Lights, Camera, Curses runs the OnSceneEnd script when the scene of the main
+// stream ends, and when the game is left, unless the stream is paused. It saves
+// the game of the profile, which is done at once, while the scene is still the
+// one the player was in.
+void Scene::runSceneEndScript() {
+	if (g_nancy->getGameType() != kGameTypeNancyDossier1 || !_ndui || !_scriptScene || _scriptScene->isPausedByScript()) {
+		return;
+	}
+
+	_scriptScene->include("OnSceneEnd");
+
+	const UI::NDUI::Manager::Request request = _ndui->getRequest();
+	if (request.type == UI::NDUI::Manager::kRequestSave) {
+		_ndui->takeRequest();
+		g_nancy->saveGameState(request.slot, request.name, false);
+	}
+}
+#endif
+
+// Lights, Camera, Curses starts the game of a new profile where the profiles
+// are picked. Returns whether it did.
+bool Scene::startNewProfileGame() {
+#ifdef ENABLE_NANCY_V4
+	const ScriptBootData *boot = (const ScriptBootData *)g_nancy->getEngineData("ScriptBootData");
+	if (g_nancy->_profile.isNewProfileGame && boot && !boot->loadToScene.empty()) {
+		changeScene(boot->loadToScene, 0);
+		return true;
+	}
+#endif
+
+	return false;
+}
+
+#ifdef ENABLE_NANCY_V4
+// Lights, Camera, Curses: a new profile gets saved as soon as its game runs.
+// The scene the profiles are picked in then shows them again, unless the arcade
+// mode was picked; its records hear that once they have run.
+void Scene::finishProfileChange() {
+	_isProfileChangePending = false;
+
+	NancyEngine::ProfileState &profile = g_nancy->_profile;
+	if (profile.isNewProfileGame) {
+		profile.isNewProfileGame = false;
+		if (!profile.newProfile.empty() && _ndui) {
+			_ndui->requestSave(profile.newProfile);
+			profile.current = profile.newProfile;
+		}
+
+		profile.newProfile.clear();
+	}
+
+	const ScriptBootData *boot = (const ScriptBootData *)g_nancy->getEngineData("ScriptBootData");
+	if (profile.hasPendingPopup && boot) {
+		profile.hasPendingPopup = false;
+
+		Script::Message message;
+		message.action = "show";
+		message.target = boot->currentPlayerObject;
+		message.value = profile.isPopupForArcade ? 0.0 : 1.0;
+
+		bool wasTaken = false;
+		receiveMessage(message, wasTaken);
+	}
+}
+#endif
+
+double Scene::getStreamFrameSeconds(const Common::String &streamName) const {
+	return _isGamePaused && !streamName.equalsIgnoreCase(SceneStreamManager::getUIStreamName()) ? 0.0 : _frameSeconds;
+}
+
+void Scene::setGamePaused(bool isPaused) {
+	if (isPaused != _isGamePaused) {
+		_isGamePaused = isPaused;
+		g_nancy->_sound->pauseAllSounds(isPaused);
+
+		// The movies of later games run on the time of their stream
+		if (g_nancy->getGameType() <= kGameTypeNancy18) {
+			_actionManager.onPause(isPaused);
+			_streams.onPause(isPaused);
+		}
+	}
 }
 
 void Scene::run() {
@@ -2409,7 +2563,14 @@ void Scene::run() {
 		return;
 	}
 
-	Time currentPlayTime = g_nancy->getTotalPlayTime();
+	// Up to Nancy20, a pause stops the clock of the whole game. Later games
+	// stop what runs in the game window, and the in-game time.
+	const bool isClockStopped = _isGamePaused && g_nancy->getGameType() <= kGameTypeNancy20;
+	if (isClockStopped) {
+		g_nancy->setTotalPlayTime(_timers.lastTotalTime.getTotalMilliseconds());
+	}
+
+	Time currentPlayTime = isClockStopped ? _timers.lastTotalTime : Time(g_nancy->getTotalPlayTime());
 	Time deltaTime = currentPlayTime - _timers.lastTotalTime;
 	_timers.lastTotalTime = currentPlayTime;
 
@@ -2424,8 +2585,11 @@ void Scene::run() {
 	// so any flags they fire this frame are visible to record dependencies
 	tickSoftwareTimers(deltaTime.getTotalMilliseconds());
 
-	// Calculate the in-game time (playerTime)
-	if (currentPlayTime > _timers.playerTimeNextMinute) {
+	// Calculate the in-game time (playerTime). It stands still while a menu has
+	// paused the game, and the rest of the minute is kept for later.
+	if (_isGamePaused) {
+		_timers.playerTimeNextMinute += deltaTime;
+	} else if (currentPlayTime > _timers.playerTimeNextMinute) {
 		auto *bootSummary = GetEngineData(BSUM);
 		assert(bootSummary);
 
@@ -2451,6 +2615,12 @@ void Scene::run() {
 		return;
 	}
 
+#ifdef ENABLE_NANCY_V5
+	if (g_nancy->getGameType() >= kGameTypeNancy29) {
+		Script::updateEquippedItems();
+	}
+#endif
+
 	_streams.process();
 
 	// The scenes of a loaded game have all started by now
@@ -2458,9 +2628,9 @@ void Scene::run() {
 
 	// The records a skipped cinematic set off have started by now; its dialogue
 	// shouldn't go on without it
-	if (_hasSkippedMovie) {
+	if (_hasSkippedMovie || !_skippedMovieFlags.empty()) {
+		_actionManager.stopSkippedMovieSounds(_skippedMovieFlags, _hasSkippedMovie);
 		_hasSkippedMovie = false;
-		_actionManager.stopSpeechSounds();
 	}
 
 	if (_isLoadingSecondChance) {
@@ -2790,8 +2960,16 @@ void Scene::handleInput() {
 
 	NancyInput input = g_nancy->_input->getInput();
 
-	// Warp the mouse below the inactive zone during dialogue scenes
-	if (_activeConversation != nullptr) {
+#ifdef ENABLE_NANCY_V5
+	if (g_nancy->getGameType() >= kGameTypeNancy26) {
+		handleNancy26Input(input);
+		return;
+	}
+#endif
+
+	// Warp the mouse below the inactive zone during dialogue scenes. From Nancy17 on
+	// the mouse stays where the player puts it.
+	if (_activeConversation != nullptr && g_nancy->getGameType() <= kGameTypeNancy16) {
 		const Common::Rect &inactiveZone = g_nancy->_cursor->getPrimaryVideoInactiveZone();
 
 		if (g_nancy->getGameType() == kGameTypeVampire) {
@@ -2813,12 +2991,14 @@ void Scene::handleInput() {
 
 	// Check if player has pressed esc. While a dialogue line or a cinematic is
 	// playing, esc skips it instead of opening the main menu. Only the initial
-	// press counts, so holding the key down doesn't skip line after line.
+	// press counts, so holding the key down doesn't skip line after line. A
+	// press that skips is taken away, so it can't open the menu afterwards.
 	const bool escPressed = (input.input & NancyInput::kOpenMainMenu) != 0;
 	const bool escJustPressed = escPressed && !_escHeld;
 	_escHeld = escPressed;
 
 	if (escJustPressed) {
+		bool isSkipKey = true;
 		if (_activeConversation) {
 			_activeConversation->skipLine();
 		} else if (_activeMovie) {
@@ -2830,14 +3010,24 @@ void Scene::handleInput() {
 			bool hasSkipped = _scriptScene->skipMovies();
 			hasSkipped |= _streams.skipMovies();
 			if (!hasSkipped) {
-				_scriptScene->skipSpeech();
-				_streams.skipSpeech();
+				hasSkipped = _scriptScene->skipSpeech();
+				hasSkipped |= _streams.skipSpeech();
 			}
+
+			isSkipKey = hasSkipped;
 #endif
 		} else if (g_nancy->getGameType() <= kGameTypeNancy15) {
 			// Nancy16 has no main menu state
 			g_nancy->setState(NancyState::kMainMenu);
 			return;
+		} else {
+			isSkipKey = false;
+		}
+
+		if (isSkipKey) {
+			g_nancy->_input->eatMainMenuKey();
+			input.eatMainMenuKey();
+			_escHeld = false;
 		}
 	}
 
@@ -2864,6 +3054,11 @@ void Scene::handleInput() {
 		_inventoryPopup.handleInput(input);
 		_notebookPopup.handleInput(input);
 		_cellPhonePopup.handleInput(input);
+	}
+
+	// What is behind the menu that paused the game doesn't get the input
+	if (_isGamePaused) {
+		return;
 	}
 
 	if (g_nancy->getGameType() <= kGameTypeNancy15) {
@@ -3169,8 +3364,18 @@ void Scene::initUI() {
 	auto *pcui = GetEngineData(PCUI);
 	assert(pcui);
 
+	// The menu that paused the game goes away with the old UI
+	setGamePaused(false);
+
 	delete _ndui;
 	_ndui = new UI::NDUI::Manager();
+
+#ifdef ENABLE_NANCY_V5
+	if (g_nancy->getGameType() >= kGameTypeNancy26) {
+		initNancy26UI();
+		return;
+	}
+#endif
 
 	// The UI of Nancy19 is made by the scripts of a stream of its own, which
 	// gets back to the scene once the panels are there
@@ -3219,7 +3424,14 @@ void Scene::initUI() {
 // Nancy22 begins the stream of the managers along with the game. They keep what
 // the scripts of every scene ask them for, and send each other messages.
 void Scene::beginManagers() {
-	_streams.begin(SceneStreamManager::getManagerStreamName(), "ManagerMain_SC", 0, StreamFlags());
+	// Nancy26's are in front of everything
+	StreamFlags flags;
+	if (g_nancy->getGameType() >= kGameTypeNancy26) {
+		flags.z = 10.0;
+	}
+
+	const char *sceneName = g_nancy->getGameType() >= kGameTypeNancy26 ? "MANAGER_MAIN_SC" : "ManagerMain_SC";
+	_streams.begin(SceneStreamManager::getManagerStreamName(), sceneName, 0, flags);
 	_streams.loadNow(SceneStreamManager::getManagerStreamName());
 }
 
@@ -3335,6 +3547,14 @@ void Scene::clearSceneData(bool nextIsNoArt) {
 	// so the pointer must be kept too; otherwise it is cleared to avoid dangling.
 	bool clearActiveMovie = _activeMovie && !_activeMovie->survivesSceneChange(nextIsNoArt);
 
+	if (clearActiveMovie) {
+		Common::Array<int16> cutShortFlags = _skippedMovieFlags;
+		_activeMovie->getCutShortFlags(cutShortFlags);
+		if (!cutShortFlags.empty()) {
+			_actionManager.stopSkippedMovieSounds(cutShortFlags, false);
+		}
+	}
+
 	_actionManager.clearActionRecords(nextIsNoArt);
 
 	if (_lightning) {
@@ -3357,11 +3577,45 @@ void Scene::clearSceneData(bool nextIsNoArt) {
 }
 
 void Scene::clearPuzzleData() {
+	keepSharedProfileValues();
+
 	for (auto &pd : _puzzleData) {
 		delete pd._value;
 	}
 
 	_puzzleData.clear();
+}
+
+void Scene::keepSharedProfileValues() {
+	const ScriptBootData *boot = (const ScriptBootData *)g_nancy->getEngineData("ScriptBootData");
+	if (g_nancy->getGameType() != kGameTypeNancyDossier1 || !boot || !_puzzleData.contains(ScriptSavedData::getTag())) {
+		return;
+	}
+
+	const ScriptSavedData *saved = (const ScriptSavedData *)_puzzleData[ScriptSavedData::getTag()];
+	NancyEngine::ProfileState &profile = g_nancy->_profile;
+	profile.sharedValues.clear();
+
+	Common::Array<Common::String> names = boot->puzzlesUnlocked;
+	names.push_back(boot->currentPlayerObject);
+	for (const Common::String &name : names) {
+		if (saved->values.contains(name)) {
+			profile.sharedValues.setVal(name, saved->values.getVal(name));
+		}
+	}
+}
+
+// A value the saved game has itself takes the place of the shared one
+void Scene::restoreSharedProfileValues(ScriptSavedData &saved) const {
+	if (g_nancy->getGameType() != kGameTypeNancyDossier1) {
+		return;
+	}
+
+	for (const auto &value : g_nancy->_profile.sharedValues) {
+		if (!saved.values.contains(value._key)) {
+			saved.values.setVal(value._key, value._value);
+		}
+	}
 }
 
 Scene::PlayFlags::LogicCondition::LogicCondition() : flag(g_nancy->_false) {}

@@ -666,6 +666,7 @@ struct StreamData : public PuzzleData {
 	struct Child {
 		Common::String name;
 		byte lifetime = 0;
+		bool restartsParent = false;	// Resorting to Danger: the parent starts its scene over when the child ends
 	};
 
 	struct Stream {
@@ -741,6 +742,25 @@ struct ScriptSavedData : public PuzzleData {
 	virtual void synchronize(Common::Serializer &ser);
 
 	Common::HashMap<Common::String, Common::Array<byte>, Common::IgnoreCase_Hash, Common::IgnoreCase_EqualTo> values;
+};
+
+// Nancy27. The results of the conditions of the Brain that are only worked out
+// again when the scripts ask for it, and from Nancy28 on the flags of the Brain
+// the scripts set
+struct BrainData : public PuzzleData {
+	static constexpr uint32 getTag() { return MKTAG('B', 'R', 'N', 'S'); }
+	virtual void synchronize(Common::Serializer &ser);
+
+	Common::HashMap<Common::String, bool, Common::IgnoreCase_Hash, Common::IgnoreCase_EqualTo> results;
+};
+
+// Nancy29: the inventory item the player wears on the face, like Nancy's
+// glasses. Empty when there is none.
+struct EquippedItemData : public PuzzleData {
+	static constexpr uint32 getTag() { return MKTAG('E', 'Q', 'I', 'P'); }
+	virtual void synchronize(Common::Serializer &ser);
+
+	Common::String faceItem;
 };
 
 // Nancy21. The pictures the camera of the cell phone took, as PNG files, which

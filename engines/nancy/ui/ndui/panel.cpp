@@ -24,7 +24,9 @@
 #include "engines/nancy/input.h"
 #include "engines/nancy/util.h"
 
+#include "common/algorithm.h"
 #include "common/memstream.h"
+#include "common/system.h"
 
 #include "engines/nancy/ui/ndui/panel.h"
 #include "engines/nancy/ui/ndui/control.h"
@@ -43,6 +45,7 @@ namespace NDUI {
 static const int kInvButtonFirstID = 10;
 
 Panel::Panel(Manager *manager, uint16 z, byte kind) : RenderObject(z), _manager(manager), _kind(kind) {
+	_layer = kUILayer;
 	setNativeResolution(true);
 }
 
@@ -251,7 +254,12 @@ void Panel::addItemButton(const INVD::Item &item) {
 	_kind = kObjectInvPanel;
 	_newItem = &item;
 
-	if (!createObject(item.name, "InvButton")) {
+	// The original's Inventory.<name> makes the name upper case, and the scripts
+	// get it that way: Lights, Camera, Curses compares it with string.upper()
+	Common::String name = item.name;
+	name.toUppercase();
+
+	if (!createObject(name, "InvButton")) {
 		warning("Couldn't create the UI button of item %s", item.name.c_str());
 	}
 
@@ -302,9 +310,12 @@ Control *Panel::addNewControl(int32 type, Common::SeekableReadStream &stream) {
 	case kControlCheckBox:
 		control = new CheckBox(this);
 		break;
-	case kControlInvButton:
-		control = new InvButton(this);
+	case kControlInvButton: {
+		InvButton *button = new InvButton(this);
+		_invButtons.push_back(button);
+		control = button;
 		break;
+	}
 	case kControlVarStatic:
 		control = new VarStatic(this);
 		break;
@@ -323,7 +334,7 @@ Control *Panel::addNewControl(int32 type, Common::SeekableReadStream &stream) {
 	return control;
 }
 
-void Panel::addItemButtons(const Common::Array<byte> &buttonTemplate) {
+void Panel::addItemButtons(const Common::Array<byte> &buttonTemplate, const Common::Array<int16> &skippedItems) {
 	const INVD *items = GetEngineData(INVD);
 	if (!items) {
 		return;
@@ -332,6 +343,10 @@ void Panel::addItemButtons(const Common::Array<byte> &buttonTemplate) {
 	_kind = kObjectInvPanel;
 
 	for (const INVD::Item &item : items->items) {
+		if (Common::find(skippedItems.begin(), skippedItems.end(), item.id) != skippedItems.end()) {
+			continue;
+		}
+
 		Common::MemoryReadStream stream(buttonTemplate.data(), buttonTemplate.size());
 		stream.skip(33 + 4); // version and control type
 
@@ -511,6 +526,19 @@ bool Panel::takeAction(const Action &action) {
 	case kActionCycleFocus:
 		cycleFocus();
 		break;
+	case kActionSetLocation: {
+		// The panel goes to the top left corner of the rect; its handlers get
+		// the rect too, even when the panel was there already
+		const Common::Rect location = decodeRect(action.value);
+		if (!_isPlaced) {
+			_background->_bounds.moveTo(location.left, location.top);
+		} else if (location.left != _screenPosition.left || location.top != _screenPosition.top) {
+			moveTo(Common::Point(location.left, location.top));
+		}
+
+		fireEvent(kEventSetLocation, action.value);
+		return true;
+	}
 	default:
 		return false;
 	}
@@ -519,7 +547,7 @@ bool Panel::takeAction(const Action &action) {
 	return true;
 }
 
-// The newest item goes first
+// The newest item goes first, unless the game puts new items last
 void Panel::showItem(int16 itemID, bool show) {
 	for (uint i = 0; i < _arrangeOrder.size(); ++i) {
 		Control *control = _arrangeOrder[i];
@@ -528,8 +556,13 @@ void Panel::showItem(int16 itemID, bool show) {
 		}
 
 		if (show) {
+			const ScriptBootData *boot = (const ScriptBootData *)g_nancy->getEngineData("ScriptBootData");
 			_arrangeOrder.remove_at(i);
-			_arrangeOrder.insert_at(0, control);
+			if (boot && !boot->isInventoryAddedToFront) {
+				_arrangeOrder.push_back(control);
+			} else {
+				_arrangeOrder.insert_at(0, control);
+			}
 		}
 
 		control->setVisible(show);
@@ -624,11 +657,11 @@ void Panel::hide() {
 	fireEvent(kEventHide);
 }
 
-void Panel::fireEvent(int32 eventType) {
-	_background->fireEvents(eventType, false, 0, getName());
+void Panel::fireEvent(int32 eventType, double value) {
+	_background->fireEvents(eventType, false, value, getName());
 
 	for (Control *control : _controls) {
-		control->fireEvents(eventType, false, 0, control->getName());
+		control->fireEvents(eventType, false, value, control->getName());
 	}
 }
 
@@ -658,6 +691,13 @@ bool Panel::removeControl(const Common::String &name) {
 		for (uint j = 0; j < _editBoxes.size(); ++j) {
 			if (_editBoxes[j] == control) {
 				_editBoxes.remove_at(j);
+				break;
+			}
+		}
+
+		for (uint j = 0; j < _invButtons.size(); ++j) {
+			if (_invButtons[j] == control) {
+				_invButtons.remove_at(j);
 				break;
 			}
 		}
@@ -731,6 +771,16 @@ bool Panel::isItemButton(const Common::String &name) const {
 	return false;
 }
 
+InvButton *Panel::findInvButton(const Common::String &name) const {
+	for (InvButton *button : _invButtons) {
+		if (button->getName().equalsIgnoreCase(name)) {
+			return button;
+		}
+	}
+
+	return nullptr;
+}
+
 InvButton *Panel::findItemButton(int16 itemID) const {
 	if (_kind != kObjectInvPanel) {
 		return nullptr;
@@ -774,7 +824,8 @@ int Panel::getCheckedRadioIndex(const Common::String &group) const {
 }
 
 void Panel::updateGraphics() {
-	uint32 now = g_nancy->getTotalPlayTime();
+	// Not the play time: up to Nancy20, it stops while a menu pauses the game
+	uint32 now = g_system->getMillis();
 	if (_lastUpdateTime == 0) {
 		_lastUpdateTime = now;
 	}
@@ -790,14 +841,61 @@ void Panel::updateGraphics() {
 		control->fireEvents(kEventUpdate, false, 0, control->getName());
 	}
 
-	bool changed = _background->update(seconds);
+	bool isAllChanged = _background->update(seconds) || _isDirty;
+	Common::Rect changedArea;
 	for (Control *control : _controls) {
-		changed |= control->update(seconds);
+		if (!control->update(seconds)) {
+			continue;
+		}
+
+		if (!control->isDrawnInBounds()) {
+			isAllChanged = true;
+			continue;
+		}
+
+		Common::Rect bounds = control->getDrawBounds();
+		bounds.translate(0, -_scrollOffset);
+		if (changedArea.isEmpty()) {
+			changedArea = bounds;
+		} else {
+			changedArea.extend(bounds);
+		}
 	}
 
-	if (changed || _isDirty) {
+	if (isAllChanged) {
 		redraw();
+	} else if (!changedArea.isEmpty()) {
+		redrawArea(changedArea);
 	}
+}
+
+// A button fading in and out of its hover color only needs its own area drawn
+void Panel::redrawArea(const Common::Rect &area) {
+	const Common::Rect clipped = area.findIntersectingRect(Common::Rect(_drawSurface.w, _drawSurface.h));
+	if (clipped.isEmpty()) {
+		return;
+	}
+
+	Graphics::ManagedSurface target(_drawSurface, clipped);
+	target.clear(0);
+
+	const Common::Point offset(-clipped.left, -clipped.top);
+	if (_backgroundColor >> 24) {
+		Common::Rect background = _background->_bounds;
+		background.translate(offset.x, offset.y);
+		background.clip(Common::Rect(target.w, target.h));
+		if (!background.isEmpty()) {
+			target.fillRect(background, argbToColor(target.format, _backgroundColor));
+		}
+	}
+
+	_background->draw(target, offset);
+	for (Control *control : _controls) {
+		control->draw(target, Common::Point(offset.x, offset.y - _scrollOffset));
+	}
+
+	addChangedArea(clipped);
+	_needsRedraw = true;
 }
 
 void Panel::redraw() {
@@ -880,6 +978,12 @@ bool Panel::handleInput(NancyInput &input, bool canHover, bool &isOverControl) {
 		isOverControl = true;
 		hovered->onMouseHover(pos);
 
+		// Resting the mouse on a control changes nothing by itself, and redrawing
+		// a large panel every frame slows down the game
+		if ((input.input & NancyInput::kLeftMouseButtonDown) || notches) {
+			_isDirty = true;
+		}
+
 		if ((input.input & NancyInput::kLeftMouseButtonDown) && hovered->onMouseDown(pos)) {
 			_capture = hovered;
 		}
@@ -887,8 +991,6 @@ bool Panel::handleInput(NancyInput &input, bool canHover, bool &isOverControl) {
 		if (notches && hovered->onWheel(notches)) {
 			notches = 0;
 		}
-
-		_isDirty = true;
 	} else if (_enabled && (input.input & NancyInput::kLeftMouseButtonUp)) {
 		// A click on the panel itself reports no value
 		_background->fireEvents(kEventClicked, false, -1, getName());
@@ -896,7 +998,7 @@ bool Panel::handleInput(NancyInput &input, bool canHover, bool &isOverControl) {
 
 	// The wheel scrolls a scroll panel by one step
 	if (notches && !_scrollBarName.empty()) {
-		_manager->takeAction(kActionSetValue, _scrollBarName, (double)(notches * _scrollStep));
+		_manager->takeAction(kActionScrollBy, _scrollBarName, (double)(notches * _scrollStep));
 	}
 
 	return true;

@@ -19,6 +19,7 @@
  *
  */
 
+#include "common/algorithm.h"
 #include "common/system.h"
 #include "common/events.h"
 #include "common/config-manager.h"
@@ -42,6 +43,8 @@
 #include "engines/nancy/state/scene.h"
 
 #include "engines/nancy/action/actionrecord.h"
+
+#include "engines/nancy/ui/ndui/manager.h"
 
 #ifdef ENABLE_NANCY_V4
 #include "engines/nancy/script/record.h"
@@ -71,6 +74,9 @@ NancyConsole::NancyConsole() : GUI::Debugger() {
 	registerCmd("script_export", WRAP_METHOD(NancyConsole, Cmd_scriptExport));
 	registerCmd("list_managers", WRAP_METHOD(NancyConsole, Cmd_listManagers));
 	registerCmd("cheat_mode", WRAP_METHOD(NancyConsole, Cmd_cheatMode));
+	registerCmd("list_vars", WRAP_METHOD(NancyConsole, Cmd_listVars));
+	registerCmd("get_var", WRAP_METHOD(NancyConsole, Cmd_getVar));
+	registerCmd("set_var", WRAP_METHOD(NancyConsole, Cmd_setVar));
 #endif
 	registerCmd("actionrecord_export", WRAP_METHOD(NancyConsole, Cmd_actionRecordExport));
 	registerCmd("scan_ar_type", WRAP_METHOD(NancyConsole, Cmd_scanForActionRecordType));
@@ -80,6 +86,7 @@ NancyConsole::NancyConsole() : GUI::Debugger() {
 	registerCmd("set_eventflags", WRAP_METHOD(NancyConsole, Cmd_setEventFlags));
 	registerCmd("get_inventory", WRAP_METHOD(NancyConsole, Cmd_getInventory));
 	registerCmd("set_inventory", WRAP_METHOD(NancyConsole, Cmd_setInventory));
+	registerCmd("hold_item", WRAP_METHOD(NancyConsole, Cmd_holdItem));
 	registerCmd("get_money", WRAP_METHOD(NancyConsole, Cmd_getMoney));
 	registerCmd("set_money", WRAP_METHOD(NancyConsole, Cmd_setMoney));
 	registerCmd("get_player_time", WRAP_METHOD(NancyConsole, Cmd_getPlayerTime));
@@ -88,6 +95,7 @@ NancyConsole::NancyConsole() : GUI::Debugger() {
 	registerCmd("set_difficulty", WRAP_METHOD(NancyConsole, Cmd_setDifficulty));
 	registerCmd("sound_info", WRAP_METHOD(NancyConsole, Cmd_soundInfo));
 	registerCmd("debug_hotspots", WRAP_METHOD(NancyConsole, Cmd_showHotspots));
+	registerCmd("ui_control", WRAP_METHOD(NancyConsole, Cmd_uiControl));
 }
 
 NancyConsole::~NancyConsole() {}
@@ -541,8 +549,9 @@ static uint numPlayerCharacters() {
 		return 1;
 	}
 
+	// Nancy26 has no characters to pick from, and a single inventory
 	const PCUI *pcui = GetEngineData(PCUI);
-	return pcui ? MIN<uint>(pcui->characters.size(), kMaxPlayerCharacters) : 1;
+	return pcui && !pcui->characters.empty() ? MIN<uint>(pcui->characters.size(), kMaxPlayerCharacters) : 1;
 }
 
 // The name of an inventory item, from wherever the game keeps it: the inventory
@@ -800,6 +809,96 @@ bool NancyConsole::Cmd_listRecords(int argc, const char **argv) {
 		debugPrintf("\n");
 	}
 
+	return true;
+}
+
+// The whole numbers that the scripts of Nancy19 and later keep in VarTable; null
+// outside of a scene and in the older games
+static ScriptValueData *getScriptValues() {
+	if (g_nancy->getGameType() < kGameTypeNancy19 || g_nancy->getState() != NancyState::kScene) {
+		return nullptr;
+	}
+
+	return (ScriptValueData *)NancySceneState.getPuzzleData(ScriptValueData::getTag());
+}
+
+bool NancyConsole::Cmd_listVars(int argc, const char **argv) {
+	if (argc != 1) {
+		debugPrintf("Lists the variables of the scripts of Nancy19 and later, with their values.\n");
+		debugPrintf("Nancy1New and later name all of theirs. The older games only have the\n");
+		debugPrintf("ones their scripts have set so far.\n");
+		debugPrintf("Usage: %s\n", argv[0]);
+		return true;
+	}
+
+	const ScriptValueData *values = getScriptValues();
+	if (!values) {
+		debugPrintf("Script variables are only available in a scene of Nancy19 and later\n");
+		return true;
+	}
+
+	Common::Array<Common::String> names;
+	if (g_nancy->getGameType() >= kGameTypeNancy1New) {
+		const ScriptBootData *boot = GetEngineData(ScriptBootData);
+		for (const auto &name : boot->valueNames) {
+			names.push_back(name._key);
+		}
+	} else {
+		for (const auto &value : values->values) {
+			names.push_back(value._key);
+		}
+	}
+
+	Common::sort(names.begin(), names.end());
+	for (const Common::String &name : names) {
+		debugPrintf("%s = %d\n", name.c_str(), values->values.getValOrDefault(name, 0));
+	}
+
+	return true;
+}
+
+bool NancyConsole::Cmd_getVar(int argc, const char **argv) {
+	if (argc != 2) {
+		debugPrintf("Prints a variable of the scripts of Nancy19 and later.\n");
+		debugPrintf("Usage: %s <name>\n", argv[0]);
+		return true;
+	}
+
+	const ScriptValueData *values = getScriptValues();
+	if (!values) {
+		debugPrintf("Script variables are only available in a scene of Nancy19 and later\n");
+		return true;
+	}
+
+	debugPrintf("%s = %d\n", argv[1], values->values.getValOrDefault(argv[1], 0));
+	return true;
+}
+
+bool NancyConsole::Cmd_setVar(int argc, const char **argv) {
+	if (argc != 3) {
+		debugPrintf("Sets a variable of the scripts of Nancy19 and later.\n");
+		debugPrintf("Usage: %s <name> <value>\n", argv[0]);
+		debugPrintf("For example, %s totalScore 500000 sets the score of the Dossier games.\n", argv[0]);
+		return true;
+	}
+
+	ScriptValueData *values = getScriptValues();
+	if (!values) {
+		debugPrintf("Script variables are only available in a scene of Nancy19 and later\n");
+		return true;
+	}
+
+	// Nancy1New and later name all their variables in their boot scripts
+	if (g_nancy->getGameType() >= kGameTypeNancy1New) {
+		const ScriptBootData *boot = GetEngineData(ScriptBootData);
+		if (!boot->valueNames.contains(argv[1])) {
+			debugPrintf("This game has no variable named %s\n", argv[1]);
+			return true;
+		}
+	}
+
+	values->values.setVal(argv[1], atoi(argv[2]));
+	debugPrintf("%s = %d\n", argv[1], values->values.getVal(argv[1]));
 	return true;
 }
 
@@ -1377,8 +1476,46 @@ bool NancyConsole::Cmd_setEventFlags(int argc, const char **argv) {
 	return cmdExit(0, nullptr);
 }
 
+// An item by its number, or by its name; -1 for none
+static int findInventoryItem(const char *arg) {
+	const uint numItems = g_nancy->getStaticData().numItems;
+
+	const Common::String text = arg;
+	bool isNumber = !text.empty();
+	for (uint i = 0; i < text.size(); ++i) {
+		isNumber &= Common::isDigit(text[i]);
+	}
+
+	if (isNumber) {
+		const int itemID = atoi(arg);
+		return itemID < (int)numItems ? itemID : -1;
+	}
+
+	for (uint i = 0; i < numItems; ++i) {
+		if (inventoryItemName(i).equalsIgnoreCase(text)) {
+			return i;
+		}
+	}
+
+	return -1;
+}
+
 void NancyConsole::printInventoryItem(uint itemID) {
 	debugPrintf("\nItem %u, %s", itemID, inventoryItemName(itemID).c_str());
+
+	// Nancy26 names the scene that shows an item
+	const INVD *itemTable = GetEngineData(INVD);
+	if (itemTable && g_nancy->getGameType() >= kGameTypeNancy26) {
+		for (const INVD::Item &item : itemTable->items) {
+			if (item.id == (int16)itemID && !item.sceneName.empty()) {
+				debugPrintf(", shown by %s", item.sceneName.toString().c_str());
+			}
+		}
+	}
+
+	if (NancySceneState.getHeldItem() == (int16)itemID) {
+		debugPrintf(", in hand");
+	}
 
 	// Only the games with inventory data say what happens to a used item
 	auto *inventoryData = GetEngineData(INV);
@@ -1416,14 +1553,19 @@ bool NancyConsole::Cmd_getInventory(int argc, const char **argv) {
 		debugPrintf("Playing as %s\n", playerCharacterName(g_nancy->getPlayerCharacter()).c_str());
 	}
 
+	const int16 heldItem = NancySceneState.getHeldItem();
+	if (heldItem >= 0) {
+		debugPrintf("In hand: item %d, %s\n", heldItem, inventoryItemName(heldItem).c_str());
+	}
+
 	if (argc == 1) {
 		for (uint i = 0; i < numItems; ++i) {
 			printInventoryItem(i);
 		}
 	} else {
 		for (int i = 1; i < argc; ++i) {
-			int itemID = atoi(argv[i]);
-			if (itemID < 0 || itemID >= (int)numItems) {
+			int itemID = findInventoryItem(argv[i]);
+			if (itemID < 0) {
 				debugPrintf("\nInvalid item %s", argv[i]);
 				continue;
 			}
@@ -1466,7 +1608,7 @@ bool NancyConsole::Cmd_setInventory(int argc, const char **argv) {
 
 	if (argc < firstItemArg + 2 || (argc - firstItemArg) % 2 != 0) {
 		debugPrintf("Sets one or more inventory items to the provided value.\n");
-		debugPrintf("Usage: %s [-c <characterIndex>] <itemID> <true/false>...\n", argv[0]);
+		debugPrintf("Usage: %s [-c <characterIndex>] <itemID or name> <true/false>...\n", argv[0]);
 		debugPrintf("-c picks the player character to give the items to (Nancy15+); the character being played is the default.\n");
 		return true;
 	}
@@ -1476,8 +1618,8 @@ bool NancyConsole::Cmd_setInventory(int argc, const char **argv) {
 		Common::String("inventory");
 
 	for (int i = firstItemArg; i < argc; i += 2) {
-		int itemID = atoi(argv[i]);
-		if (itemID < 0 || itemID >= (int)g_nancy->getStaticData().numItems) {
+		int itemID = findInventoryItem(argv[i]);
+		if (itemID < 0) {
 			debugPrintf("Invalid item %s\n", argv[i]);
 			continue;
 		}
@@ -1500,6 +1642,98 @@ bool NancyConsole::Cmd_setInventory(int argc, const char **argv) {
 		}
 	}
 
+	return cmdExit(0, nullptr);
+}
+
+// Saved games keep which UI controls are shown, so this can repair a saved game
+// made while a control was stuck
+bool NancyConsole::Cmd_uiControl(int argc, const char **argv) {
+	if (argc != 3) {
+		debugPrintf("Shows, hides, enables or disables a control of the UI (Nancy16 and later).\n");
+		debugPrintf("Save the game afterwards to keep the change.\n");
+		debugPrintf("Usage: %s <name> show|hide|enable|disable\n", argv[0]);
+		debugPrintf("For example, %s ShowPaperDoll show brings back the outfit button of Nancy18.\n", argv[0]);
+		return true;
+	}
+
+	if (g_nancy->getState() != NancyState::kScene || !NancySceneState.getNDUI()) {
+		debugPrintf("The UI is only available in a scene of Nancy16 and later\n");
+		return true;
+	}
+
+	const Common::String command = argv[2];
+	UI::NDUI::Action action;
+	action.target = argv[1];
+	if (command.equalsIgnoreCase("show")) {
+		action.type = UI::NDUI::kActionShow;
+	} else if (command.equalsIgnoreCase("hide")) {
+		action.type = UI::NDUI::kActionHide;
+	} else if (command.equalsIgnoreCase("enable")) {
+		action.type = UI::NDUI::kActionEnable;
+	} else if (command.equalsIgnoreCase("disable")) {
+		action.type = UI::NDUI::kActionDisable;
+	} else {
+		debugPrintf("Invalid action %s\n", argv[2]);
+		return true;
+	}
+
+	if (!NancySceneState.getNDUI()->takeAction(action)) {
+		debugPrintf("The UI has no control named %s\n", argv[1]);
+		return true;
+	}
+
+	return cmdExit(0, nullptr);
+}
+
+bool NancyConsole::Cmd_holdItem(int argc, const char **argv) {
+	if (g_nancy->getState() != NancyState::kScene) {
+		debugPrintf("Not in the kScene state\n");
+		return true;
+	}
+
+	if (argc != 2) {
+		debugPrintf("Puts an inventory item in the player's hand, or puts the one there away.\n");
+		debugPrintf("Usage: %s <itemID or name>|none\n", argv[0]);
+		return true;
+	}
+
+	// Nancy26 keeps the item in the hand in the inventory as well, and puts
+	// it away by letting go of it. The earlier games take it out.
+	const bool keepsHeldItem = g_nancy->getGameType() >= kGameTypeNancy26;
+
+	if (Common::String(argv[1]).equalsIgnoreCase("none")) {
+		if (keepsHeldItem) {
+			NancySceneState.setHeldItem(-1);
+		} else {
+			NancySceneState.setNoHeldItem();
+		}
+
+		debugPrintf("The hand is empty\n");
+		return cmdExit(0, nullptr);
+	}
+
+	const int itemID = findInventoryItem(argv[1]);
+	if (itemID < 0) {
+		debugPrintf("Invalid item %s\n", argv[1]);
+		return true;
+	}
+
+	if (keepsHeldItem) {
+		if (NancySceneState.hasItem(itemID) == g_nancy->_false) {
+			NancySceneState.addItemToInventory(itemID);
+		}
+
+		NancySceneState.setHeldItem(itemID);
+	} else if (NancySceneState.getHeldItem() != itemID) {
+		NancySceneState.setNoHeldItem();
+		if (NancySceneState.hasItem(itemID) == g_nancy->_true) {
+			NancySceneState.removeItemFromInventory(itemID, true);
+		} else {
+			NancySceneState.setHeldItem(itemID);
+		}
+	}
+
+	debugPrintf("Holding item %d, %s\n", itemID, inventoryItemName(itemID).c_str());
 	return cmdExit(0, nullptr);
 }
 

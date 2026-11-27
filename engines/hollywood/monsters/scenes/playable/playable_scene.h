@@ -360,6 +360,7 @@ protected:
 	bool loadResource000ActorPalette(const Common::Array<byte> &offsetTable);
 	void captureActorPaletteBase();
 	bool loadResource000InventoryActionTables(const Common::Array<byte> &offsetTable);
+	static void correctItemName(Common::Array<byte> &rows, uint row, const char *original, const char *replacement);
 	bool loadStage003SceneRows();
 	bool loadFixedChunk(uint index, Common::Array<byte> &destination, uint fixedSize);
 	bool loadFixedChunk(uint index, Graphics::ManagedSurface &destination, uint fixedSize);
@@ -630,7 +631,7 @@ protected:
 	// The begin*() helpers block until speech finishes. startSecondarySpeechLine() does not and
 	// returns whether voice playback started.
 	void beginSecondarySpeechLine(uint16 rowIndex, byte frameIndex);
-	bool startSecondarySpeechLine(uint16 rowIndex, byte frameIndex);
+	bool startSecondarySpeechLine(uint16 rowIndex, byte frameIndex, bool positional = true);
 	void beginStaticSecondarySpeechLine(uint16 rowIndex, byte frameIndex);
 	void beginPrimarySpeechLine(uint16 rowIndex, byte frameIndex, uint16 centerX, uint16 topY,
 		byte red, byte green, byte blue);

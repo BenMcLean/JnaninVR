@@ -91,7 +91,8 @@ public:
 
 	// Nancy17 keeps the items apart from the panel that shows them, which comes
 	// with nothing but a template for their buttons
-	void addItemButtons(const Common::Array<byte> &buttonTemplate);
+	void addItemButtons(const Common::Array<byte> &buttonTemplate, const Common::Array<int16> &skippedItems);
+	InvButton *findInvButton(const Common::String &name) const;
 	Tooltip *getTooltip() const { return _tooltip; }
 
 	void updateGraphics() override;
@@ -145,8 +146,9 @@ private:
 	void show();
 	void hide();
 	void setCollapsed(bool isCollapsed);
-	void fireEvent(int32 eventType);
+	void fireEvent(int32 eventType, double value = 0.0);
 	void redraw();
+	void redrawArea(const Common::Rect &area);
 	Control *getControlAt(const Common::Point &pos) const;
 	void showItem(int16 itemID, bool show);
 	void cycleFocus();
@@ -166,6 +168,7 @@ private:
 	Common::Array<Control *> _arrangeOrder;
 	Common::Array<RadioButton *> _radioButtons;
 	Common::Array<EditBox *> _editBoxes;
+	Common::Array<InvButton *> _invButtons;	// Item buttons placed by the UI data, not made for the inventory
 	EditBox *_focus = nullptr;
 	int _nextID = 1;
 

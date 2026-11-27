@@ -52,12 +52,37 @@ const byte kGlyphMap[256] = {
 
 } // End of anonymous namespace
 
-bool RunawayFont::load(bool menuFont) {
+uint16 RunawayFont::getColor(byte index) {
+	// Original font palette, shared by captions, dialogue choices and speech.
+	static const byte colors[][3] = {
+		{255, 255, 255}, {0, 0, 0}, {255, 223, 206}, {189, 166, 148},
+		{140, 125, 107}, {255, 255, 255}, {148, 174, 206}, {99, 117, 140},
+		{66, 65, 66}, {189, 166, 148}, {255, 223, 206}, {255, 255, 255},
+		{0, 0, 0}, {158, 167, 0}, {255, 124, 165}, {189, 166, 148},
+		{255, 223, 206}, {202, 78, 167}, {107, 189, 200}, {83, 216, 63},
+		{57, 186, 240}, {216, 213, 63}, {168, 128, 210}, {63, 47, 47},
+		{242, 36, 103}, {255, 146, 70}, {147, 188, 242}, {186, 219, 149},
+		{193, 242, 36}, {228, 151, 255}, {43, 237, 247}, {81, 162, 255},
+		{165, 223, 193}, {255, 224, 74}, {134, 229, 255}, {82, 236, 27},
+		{228, 54, 54}, {189, 149, 49}, {252, 106, 46}
+	};
+	assert(index < ARRAYSIZE(colors));
+	const Graphics::PixelFormat format(2, 5, 6, 5, 0, 11, 5, 0, 0);
+	return format.RGBToColor(colors[index][0], colors[index][1], colors[index][2]);
+}
+
+bool RunawayFont::load(bool menuFont, bool museum, Common::Language language) {
 	Common::Array<byte> metrics;
-	if (!readRunawayGlobalChunk(menuFont ? 148 : 125, _pixels) ||
+	if (museum) {
+		if (!readRunawayFile(Common::Path("TEMP_LET.SVG"), _pixels) ||
+				!readRunawayFile(Common::Path("TEMP_LET.VAL"), metrics) || metrics.size() != 117 * 5)
+			return false;
+	} else if (!readRunawayGlobalChunk(menuFont ? 148 : 125, _pixels) ||
 			!readRunawayGlobalChunk(menuFont ? 149 : 126, metrics) ||
-			(metrics.size() != 119 * 5 && metrics.size() != 150 * 5 && metrics.size() != 156 * 5))
+			(metrics.size() != 119 * 5 && metrics.size() != 150 * 5 && metrics.size() != 156 * 5 &&
+			 metrics.size() != 161 * 5 && metrics.size() != 181 * 5)) {
 		return false;
+	}
 	_glyphs.resize(metrics.size() / 5);
 	for (uint i = 0; i < _glyphs.size(); ++i) {
 		const byte *data = metrics.data() + i * 5;
@@ -71,21 +96,31 @@ bool RunawayFont::load(bool menuFont) {
 			return false;
 	}
 	memcpy(_glyphMap, kGlyphMap, sizeof(_glyphMap));
-	_missingGlyph = _glyphs.size() == 119 ? 255 : _glyphs.size() - 1;
-	// The Spanish table at 0x4631f0 uses the shared first 119 glyphs and
-	// marks unsupported characters with 255, without a fallback picture.
-	if (_glyphs.size() == 119) {
+	_missingGlyph = _glyphs.size() <= 119 ? 255 : _glyphs.size() - 1;
+	// English CD and GOG releases retain the DOS character mapping, moving
+	// only the missing-character box to the end of their larger fonts.
+	if (_glyphs.size() == 161 || _glyphs.size() == 181) {
+		for (uint i = 0; i < ARRAYSIZE(_glyphMap); ++i) {
+			if (_glyphMap[i] == 149)
+				_glyphMap[i] = _missingGlyph;
+		}
+	}
+	// Museum and Spanish tables use the first 117 and 119 glyphs respectively,
+	// marking unsupported characters with 255, without a fallback picture.
+	if (_glyphs.size() <= 119) {
 		for (uint i = 0; i < ARRAYSIZE(_glyphMap); ++i) {
 			if (_glyphMap[i] >= _glyphs.size() && _glyphMap[i] != 254)
 				_glyphMap[i] = _missingGlyph;
 		}
 	}
-	// The French table at 0x46f1e0 adds circumflex vowels and moves the
-	// missing-character box to 155. Glyphs 153/154 are the CP1252 ligatures.
-	if (_glyphs.size() == 156) {
+	// French circumflex vowels and ligatures occupy the same slots in the
+	// demo (0x46f1e0) and DVD (0x5a6210). The DVD shares its 181-glyph count
+	// with other languages, so its mapping cannot be selected by size alone.
+	_frenchGlyphs = _glyphs.size() == 156 || (_glyphs.size() == 181 && language == Common::FR_FRA);
+	if (_frenchGlyphs) {
 		for (uint i = 0; i < ARRAYSIZE(_glyphMap); ++i) {
 			if (_glyphMap[i] == 149)
-				_glyphMap[i] = 155;
+				_glyphMap[i] = _missingGlyph;
 		}
 		_glyphMap[0x83] = 148;
 		_glyphMap[0x88] = 149;
@@ -141,8 +176,8 @@ uint RunawayFont::glyphIndex(uint32 chr) const {
 	case 0x201e: return 92;
 	case '\'': return 90;
 	case '"': return 81;
-	case 0x0152: return _glyphs.size() == 156 ? 153 : _missingGlyph;
-	case 0x0153: return _glyphs.size() == 156 ? 154 : _missingGlyph;
+	case 0x0152: return _frenchGlyphs ? 153 : _missingGlyph;
+	case 0x0153: return _frenchGlyphs ? 154 : _missingGlyph;
 	}
 	if (chr < 128)
 		return _glyphMap[chr];
@@ -184,6 +219,59 @@ void RunawayFont::drawChar(Graphics::Surface *dst, uint32 chr, int x, int y, uin
 			// The native text buffer keeps the brighter of overlapping glyphs.
 			*out = MAX<uint16>(*out, pixel);
 		}
+	}
+}
+
+void RunawayFont::drawMenuString(Graphics::Surface *dst, const Common::U32String &text, int x, int y, int width,
+		uint16 color, Graphics::TextAlign align) const {
+	if (text.empty() || width <= 0 || dst->format.bytesPerPixel != 2)
+		return;
+	const int textWidth = getStringWidth(text);
+	const int left = MAX(0, x), right = MIN<int>(dst->w, x + width);
+	if (left >= right)
+		return;
+	if (align == Graphics::kTextAlignCenter)
+		x += (width - textWidth) / 2;
+	else if (align == Graphics::kTextAlignRight)
+		x += width - textWidth;
+	Common::Array<byte> coverage;
+	coverage.resize((right - left) * getFontHeight());
+	memset(coverage.data(), 255, coverage.size());
+	uint32 previous = 0;
+	for (uint i = 0; i < text.size(); ++i) {
+		const uint32 chr = text[i];
+		x += getKerningOffset(previous, chr);
+		const uint index = glyphIndex(chr);
+		if (index < _glyphs.size()) {
+			const Glyph &glyph = _glyphs[index];
+			for (uint row = 0; row < glyph.height; ++row) {
+				const int dy = y + glyph.top + row;
+				if (dy < 0 || dy >= dst->h)
+					continue;
+				for (uint column = 0; column < glyph.width; ++column) {
+					const int dx = x + column;
+					const byte level = _pixels[glyph.offset + row * glyph.width + column];
+					if (dx < left || dx >= right || level >= 18)
+						continue;
+					byte &covered = coverage[(glyph.top + row) * (right - left) + dx - left];
+					uint16 &pixel = *(uint16 *)dst->getBasePtr(dx, dy);
+					// Native menu text compares glyph coverage, not the background color.
+					if (level == 17) {
+						if (covered == 255) {
+							pixel = (((pixel >> 11) * 2 / 3) << 11) |
+								((((pixel >> 5) & 63) * 2 / 3) << 5) | ((pixel & 31) * 2 / 3);
+							covered = 17;
+						}
+					} else if (covered >= 17 || level > covered) {
+						pixel = ((((color >> 11) * level + 8) / 16) << 11) |
+							(((((color >> 5) & 63) * level + 8) / 16) << 5) | (((color & 31) * level + 8) / 16);
+						covered = level;
+					}
+				}
+			}
+		}
+		x += getCharWidth(chr);
+		previous = chr;
 	}
 }
 

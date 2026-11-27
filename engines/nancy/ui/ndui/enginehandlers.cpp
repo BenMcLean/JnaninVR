@@ -125,9 +125,17 @@ void Manager::takeEngineAction(const Action &action) {
 	} else if (action.target.equalsIgnoreCase("Engine_Tasklist")) {
 		onTasklistAction(action);
 	} else if (action.target.equalsIgnoreCase("Engine_Loader")) {
-		onLoaderAction(action);
+		if (g_nancy->getGameType() == kGameTypeNancyDossier1) {
+			onProfileLoaderAction(action);
+		} else {
+			onLoaderAction(action);
+		}
 	} else if (action.target.equalsIgnoreCase("Engine_Saver")) {
-		onSaverAction(action);
+		if (g_nancy->getGameType() == kGameTypeNancyDossier1) {
+			onProfileSaverAction(action);
+		} else {
+			onSaverAction(action);
+		}
 	} else if (action.target.equalsIgnoreCase("Engine_SaveQuery")) {
 		onSaveQueryAction(action);
 	} else if (action.target.equalsIgnoreCase("Engine_SaveOverwrite")) {
@@ -324,8 +332,13 @@ void Manager::onSceneChange(uint16 sceneID) {
 void Manager::createItemButtons() {
 	Panel *panel = findPanel("InvDialog");
 
-	// Nancy19 makes them one at a time, with the script of the panel
+	// Nancy19 makes them one at a time, with the script of the panel. Lights,
+	// Camera, Curses makes each one when its item is first shown.
 	if (panel && g_nancy->getGameType() >= kGameTypeNancy19) {
+		if (g_nancy->getGameType() == kGameTypeNancyDossier1) {
+			return;
+		}
+
 		const INVD *items = GetEngineData(INVD);
 		assert(items);
 
@@ -336,12 +349,44 @@ void Manager::createItemButtons() {
 		return;
 	}
 
-	if (panel && _templates.contains("InvButton")) {
-		panel->addItemButtons(_templates["InvButton"]);
+	if (!panel || !_templates.contains("InvButton")) {
+		return;
 	}
+
+	// Names are unique in the UI. An item named like a button the UI data places
+	// elsewhere uses that button, like the PDA of Nancy18 on the lower bar.
+	const INVD *items = GetEngineData(INVD);
+	Common::Array<int16> attachedItems;
+	_attachedItemButtons.clear();
+
+	for (uint i = 0; items && i < items->items.size(); ++i) {
+		const INVD::Item &item = items->items[i];
+
+		for (Panel *other : _panels) {
+			InvButton *button = other != panel ? other->findInvButton(item.name) : nullptr;
+			if (button) {
+				button->attachItem(item);
+				_attachedItemButtons.push_back(button);
+				attachedItems.push_back(item.id);
+				break;
+			}
+		}
+	}
+
+	panel->addItemButtons(_templates["InvButton"], attachedItems);
 }
 
 void Manager::showInventoryItem(int16 itemID, bool show) {
+	// The scripts of Lights, Camera, Curses number the buttons as they get them,
+	// which is where the items are in the inventory
+	if (show && g_nancy->getGameType() == kGameTypeNancyDossier1 && !findItemButton(itemID)) {
+		Panel *panel = findPanel("InvDialog");
+		const INVD *items = GetEngineData(INVD);
+		if (panel && items && itemID >= 0 && (uint)itemID < items->items.size()) {
+			panel->addItemButton(items->items[itemID]);
+		}
+	}
+
 	takeAction(show ? kActionShowItem : kActionHideItem, "InvDialog", (double)itemID);
 }
 
@@ -373,6 +418,27 @@ void Manager::registerValueDisplay(const Common::String &valueName, const Common
 
 // Value displays follow the value table, and timer displays what is left of their timer
 void Manager::update() {
+	if (_isProfileLoadRequested) {
+		runProfileLoad();
+	}
+
+	// The original changes scenes before it autosaves, so a scene that asks for
+	// another one is never saved. When "Play" is pressed, the main menu of
+	// Resorting to Danger allows saving and asks for the scene of the new game
+	// at the same time, and the menu must not be saved.
+	if (_isAutosavePending && _isSavingAllowed && _request.type == kRequestNone && !NancySceneState.isSceneChangePending()) {
+		Common::String autosaveName = _autosaveName;
+		const ScriptBootData *boot = (const ScriptBootData *)g_nancy->getEngineData("ScriptBootData");
+		if (autosaveName.empty() && boot && g_nancy->getGameType() == kGameTypeNancyDossier2) {
+			autosaveName = boot->autoSaveName;
+		}
+
+		if (!autosaveName.empty()) {
+			_isAutosavePending = false;
+			requestSave(autosaveName);
+		}
+	}
+
 	if (g_nancy->getGameType() >= kGameTypeNancy19) {
 		ScriptValueData *values = (ScriptValueData *)NancySceneState.getPuzzleData(ScriptValueData::getTag());
 		for (ValueDisplay &display : _valueDisplays) {
@@ -627,6 +693,12 @@ void Manager::endConversation() {
 
 void Manager::setCaption(const Common::String &text) {
 	_caption = text;
+
+	// Nancy26's UI is made of records, which get the captions through messages
+	if (g_nancy->getGameType() >= kGameTypeNancy26) {
+		return;
+	}
+
 	takeAction(kActionSetText, "CCText", text);
 }
 

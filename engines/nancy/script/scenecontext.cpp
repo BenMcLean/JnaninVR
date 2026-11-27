@@ -52,7 +52,36 @@ SceneContext::SceneContext(const Common::String &streamName, const Common::Strin
 		_sceneName(sceneName),
 		_frame(frame),
 		_zOffset(zOffset) {
+#ifdef ENABLE_NANCY_V5
+	if (g_nancy->getGameType() >= kGameTypeNancy26) {
+		_streamState = NancySceneState.getStreams().getNodeState(streamName);
+	}
+#endif
+
 	_lua = new LuaState(this);
+}
+
+#ifdef ENABLE_NANCY_V5
+// Nancy32's Scene:Lock() disables the streams of the viewport
+bool SceneContext::isStreamEnabled() const {
+	if (!_streamState) {
+		return true;
+	}
+
+	return _streamState->isEnabled && !(_streamState->isInViewport && NancySceneState.getStreams().isViewportLocked());
+}
+#endif
+
+// Nancy26 draws whole streams over each other, so the z of a record only counts
+// within the band of its stream
+int32 SceneContext::getZOffset() const {
+#ifdef ENABLE_NANCY_V5
+	if (_streamState) {
+		return _streamState->band;
+	}
+#endif
+
+	return _zOffset;
 }
 
 SceneContext::~SceneContext() {
@@ -128,9 +157,15 @@ bool SceneContext::load() {
 	// Nothing can be made before there is a summary. A scene can go on to make
 	// more of them, and so can the scripts it includes; the last one that names
 	// a background is the one that shows.
-	_summary = _newRecords.empty() ? nullptr : dynamic_cast<SummaryRecord *>(_newRecords[0]);
+	_summary = _newRecords.empty() ? nullptr : toSummaryRecord(_newRecords[0]);
+
+	// Nancy26's included scripts make records first, and a scene has only one summary
+	for (uint i = 0; !_summary && i < _newRecords.size() && g_nancy->getGameType() >= kGameTypeNancy26; ++i) {
+		_summary = toSummaryRecord(_newRecords[i]);
+	}
+
 	for (Record *record : _newRecords) {
-		SummaryRecord *summary = dynamic_cast<SummaryRecord *>(record);
+		SummaryRecord *summary = toSummaryRecord(record);
 		if (_summary && summary && !summary->getBackgroundName().empty()) {
 			_summary = summary;
 		}
@@ -181,7 +216,7 @@ Common::String SceneContext::findGlobalName(const Record *record) const {
 }
 
 bool SceneContext::include(const Common::String &name) {
-	if (g_nancy->getGameType() >= kGameTypeNancy21) {
+	if (g_nancy->getGameType() >= kGameTypeNancyDossier2) {
 		if (_includedNames.contains(name)) {
 			return true;
 		}
@@ -435,6 +470,12 @@ void SceneContext::run(double elapsedTime) {
 	renderAttachment();
 	applyGraphNodeChanges();
 
+#ifdef ENABLE_NANCY_V5
+	if (g_nancy->getGameType() >= kGameTypeNancy26) {
+		updateDrawRanks();
+	}
+#endif
+
 	for (Record *record : _records) {
 		record->updateGraphics();
 	}
@@ -446,7 +487,7 @@ void SceneContext::renderAttachment() {
 	const VIEW *viewport = GetEngineData(VIEW);
 	assert(viewport);
 
-	ScriptPoint mouse;
+	Common::Point32 mouse;
 	getViewportMouse(g_nancy->_input->getInput(), mouse);
 
 	ScriptMatrix transform;
@@ -457,11 +498,20 @@ void SceneContext::renderAttachment() {
 	callSceneFunction("RenderAttachment", 1);
 }
 
+void SceneContext::setGCThrottled(bool isThrottled) {
+	if (isThrottled != _isGCThrottled) {
+		_isGCThrottled = isThrottled;
+		lua_gc(getLua(), isThrottled ? LUA_GCSTOP : LUA_GCRESTART, 0);
+	}
+}
+
 void SceneContext::runFrame(double elapsedTime) {
 	lua_State *L = getLua();
 
 	_time += elapsedTime;
 	_elapsedTime = elapsedTime;
+
+	applyStreamPause();
 
 	// The records made since the last frame join in
 	_records.push_back(_newRecords);
@@ -470,9 +520,12 @@ void SceneContext::runFrame(double elapsedTime) {
 	// Nancy20 collects what the scripts let go of once a frame, and only then.
 	// That takes out the records that belonged to the scripts.
 	if (g_nancy->getGameType() >= kGameTypeNancy20) {
-		lua_gc(L, LUA_GCRESTART, 0);
-		lua_gc(L, LUA_GCCOLLECT, 0);
-		lua_gc(L, LUA_GCSTOP, 0);
+		if (_isGCThrottled) {
+			lua_gc(L, LUA_GCRESTART, 0);
+			lua_gc(L, LUA_GCCOLLECT, 0);
+			lua_gc(L, LUA_GCSTOP, 0);
+		}
+
 		deleteDroppedRecords();
 	}
 
@@ -510,6 +563,20 @@ void SceneContext::runFrame(double elapsedTime) {
 	}
 }
 
+// Only the records that have joined the scene are paused or go on, as in the
+// original. The ones made while the stream is paused run.
+void SceneContext::applyStreamPause() {
+	const bool isPaused = _streamPauseRequest == kRequestPause;
+	if (_streamPauseRequest != kRequestNone && isPaused != _isStreamPausedByScript) {
+		_isStreamPausedByScript = isPaused;
+		for (Record *record : _records) {
+			record->setStreamPaused(isPaused);
+		}
+	}
+
+	_streamPauseRequest = kRequestNone;
+}
+
 void SceneContext::deleteDroppedRecords() {
 	for (uint i = 0; i < _records.size(); ) {
 		Record *record = _records[i];
@@ -535,8 +602,8 @@ const ViewTransform *SceneContext::getViewTransform() const {
 	return NancySceneState.getStreams().getViewTransform(_streamName);
 }
 
-GraphNode *SceneContext::createGraphNode() {
-	GraphNode *node = new GraphNode(*this);
+GraphNode *SceneContext::createGraphNode(Record *owner) {
+	GraphNode *node = new GraphNode(*this, owner);
 	_graphNodes.push_back(node);
 	return node;
 }
@@ -578,14 +645,14 @@ void SceneContext::applyGraphNodeChanges() {
 	}
 }
 
-bool SceneContext::getViewportMouse(const NancyInput &input, ScriptPoint &point) {
+bool SceneContext::getViewportMouse(const NancyInput &input, Common::Point32 &point) {
 	const UI::Viewport &viewport = NancySceneState.getViewport();
 	const Common::Rect screenPosition = viewport.getScreenPosition();
 
-	const Common::Rect local = viewport.convertScreenToViewport(
-		Common::Rect(input.mousePos.x, input.mousePos.y, input.mousePos.x + 1, input.mousePos.y + 1));
-	point.x = local.left;
-	point.y = local.top;
+	// The scroll of a background higher than the viewport only picks the part
+	// of it that shows; the records are placed by their transforms
+	point.x = input.mousePos.x - viewport.getScreenPositionRaw().left;
+	point.y = input.mousePos.y - viewport.getScreenPositionRaw().top;
 
 	return screenPosition.contains(input.mousePos);
 }
@@ -594,7 +661,7 @@ bool SceneContext::getViewportMouse(const NancyInput &input, ScriptPoint &point)
 // which leaves the turning around in the background for when nothing else
 // takes a click.
 // Only clicks and keys can be taken; the rest goes to every record.
-void SceneContext::sendMouseEvent(int event, const ScriptPoint &point, bool inViewport) {
+void SceneContext::sendMouseEvent(int event, const Common::Point32 &point, bool inViewport) {
 	const bool canBeTaken = event == kEventLeftClick || event == kEventRightClick;
 
 	for (Record *record : _inputOrder) {
@@ -626,7 +693,7 @@ static const MoveKey kMoveKeys[] = {
 };
 
 void SceneContext::handleInput(NancyInput &input) {
-	ScriptPoint point;
+	Common::Point32 point;
 	const bool inViewport = getViewportMouse(input, point);
 
 	for (Record *record : _inputOrder) {
@@ -698,8 +765,12 @@ void SceneContext::handleInput(NancyInput &input) {
 	}
 }
 
-void SceneContext::changeScene(const Common::String &streamName, const Common::String &sceneName, uint16 frame) {
+void SceneContext::changeScene(const Common::String &name, const Common::String &sceneName, uint16 frame) {
 	State::SceneStreamManager &streams = NancySceneState.getStreams();
+
+	// No name stands for the stream of this scene, which isn't always the one
+	// that runs: Nancy26 hands the input to the records of all streams at once
+	const Common::String &streamName = name.empty() ? _streamName : name;
 
 	_hasChangedScene = true;
 

@@ -35,6 +35,8 @@ public:
 	Button(Panel *panel) : Control(panel) {}
 
 	bool update(float seconds) override;
+	// Text can reach past the bounds, and so does a button that is pressed in
+	bool isDrawnInBounds() const override { return _text.empty() && !_isPressed; }
 	void draw(Graphics::ManagedSurface &surface, const Common::Point &offset) const override;
 
 	bool containsPoint(const Common::Point &pos) const override { return _bounds.contains(pos); }
@@ -69,6 +71,8 @@ public:
 
 	// Nancy17 buttons are made from a template, and get their item afterwards
 	void setItem(const INVD::Item &item);
+	// Makes the button act as the item, without changing its name or look
+	void attachItem(const INVD::Item &item);
 
 	int16 getItemID() const { return _itemID; }
 	int32 getKind() const { return _kind; }

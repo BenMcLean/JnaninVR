@@ -133,6 +133,9 @@ public:
 
 	const ADExtraGuiOptionsMap *getAdvancedExtraGuiOptions() const override;
 
+	Common::AchievementsPlatform getAchievementsPlatform(const Common::String &target) const override;
+	const Common::AchievementDescriptionList *getAchievementDescriptionList() const override;
+
 	Nancy::GameType getGameType(const char *gameId) const;
 };
 
@@ -179,15 +182,15 @@ Common::Error NancyMetaEngine::createInstance(OSystem *syst, Engine **engine, co
 	}
 #endif
 
-	if (gd) {
-		*engine = Nancy::NancyEngine::create(gameType, syst, gd);
+	// Nancy26 needs the scripts of Nancy19 as well
+#if !defined(ENABLE_NANCY_V4) || !defined(ENABLE_NANCY_V5)
+	if (gameType >= Nancy::kGameTypeNancy26) {
+		return Common::Error(Common::kUnsupportedGameidError, _s("Support for Nancy Drew 26 and newer is not compiled in"));
 	}
+#endif
 
-	if (gd) {
-		return Common::kNoError;
-	} else {
-		return Common::Error();
-	}
+	*engine = Nancy::NancyEngine::create(gameType, syst, gd);
+	return Common::kNoError;
 }
 
 int NancyMetaEngine::getMaximumSaveSlot() const { int r = ConfMan.getInt("nancy_max_saves"); return r ? r : AdvancedMetaEngine::getMaximumSaveSlot(); }
@@ -203,6 +206,12 @@ SaveStateDescriptor NancyMetaEngine::querySaveMetaInfos(const char *target, int 
 }
 
 void NancyMetaEngine::getSavegameThumbnail(Graphics::Surface &thumb) {
+	// A picture a script took for the saved game it asked for
+	Graphics::ManagedSurface savePicture;
+	if (Nancy::g_nancy->_graphics->takeSavePicture(savePicture) && createThumbnail(&thumb, &savePicture)) {
+		return;
+	}
+
 	if (Nancy::g_nancy->getState() == Nancy::NancyState::kLoadSave) {
 		// Do not screenshot the screen if we're in the engine's original menus,
 		// since that would just screenshot the menu itself
@@ -232,6 +241,29 @@ void NancyMetaEngine::registerDefaultSettings(const Common::String &target) cons
 	ConfMan.registerDefault("character_speech", true);
 	ConfMan.registerDefault("nancy_max_saves", 999);
 	ConfMan.registerDefault("originalsaveload", true);
+}
+
+// Nancy28 is the only game with Steam achievements. The other games with
+// achievements keep them in a file.
+Common::AchievementsPlatform NancyMetaEngine::getAchievementsPlatform(const Common::String &target) const {
+	if (ConfMan.get("gameid", target) == "nancy28") {
+		return Common::STEAM_ACHIEVEMENTS;
+	}
+
+	return Common::UNK_ACHIEVEMENTS;
+}
+
+const Common::AchievementDescriptionList *NancyMetaEngine::getAchievementDescriptionList() const {
+	static const Common::AchievementDescriptionList achievementDescriptionList[] = {
+		{ "nancy28", Common::STEAM_ACHIEVEMENTS, "226820" },
+		{ "nancy29", Common::UNK_ACHIEVEMENTS, "nancy29" },
+		{ "nancy30", Common::UNK_ACHIEVEMENTS, "nancy30" },
+		{ "nancy31", Common::UNK_ACHIEVEMENTS, "nancy31" },
+		{ "nancy32", Common::UNK_ACHIEVEMENTS, "nancy32" },
+		ACHIEVEMENT_DESC_TABLE_END_MARKER
+	};
+
+	return achievementDescriptionList;
 }
 
 const ADExtraGuiOptionsMap *NancyMetaEngine::getAdvancedExtraGuiOptions() const {
