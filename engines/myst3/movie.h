@@ -133,6 +133,10 @@ public:
 	void setAdditiveBlending(bool b) { _additiveBlending = b; }
 	void setTransparency(int32 v) { _transparency = v; }
 	void setTransparencyVar(uint16 v) { _transparencyVar = v; }
+#ifdef USE_JNANINVR
+	/** Draw a movie covering the screen into a part of an XR eye image */
+	void drawXROverlay(const Common::Rect &frame);
+#endif
 
 protected:
 	bool _enabled;

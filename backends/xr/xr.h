@@ -125,6 +125,12 @@ bool getAimOrientation(float &yaw, float &pitch);
 bool projectAim(int eye, float &x, float &y);
 
 /**
+ * Where a point fixed to the head appears in the image of an eye, as for projectAim().
+ * It is given by the tangents of its angles right and up from straight ahead.
+ */
+bool projectFromHead(int eye, float tanRight, float tanUp, float &x, float &y);
+
+/**
  * Where to show a video that moves between two directions (unit vectors, Y up),
  * at a progress from 0 to 1. It turns the short way around and never rolls.
  * The "xr_video_motion" configuration key selects the motion: "linear" (default)

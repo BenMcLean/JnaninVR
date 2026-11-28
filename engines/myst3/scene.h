@@ -41,6 +41,7 @@ private:
 	float _xrYawOffset = 0.0f;
 	float _xrLastHeading = 0.0f;
 	bool _xrHaveLast = false;
+	float _xrPitchOffset = 0.0f;
 #endif
 
 public:
@@ -70,13 +71,19 @@ public:
 	/** Override the camera angles with the head pose */
 	void applyHeadTracking(float &pitch, float &heading);
 
+	/** Inside a plant, turn the world along with the head when it looks past the camera limits */
+	void limitXRView();
+
+	/** Pitch to add to the head pose to stay within the camera limits */
+	float getXRPitchOffset() const { return _xrPitchOffset; }
+
 	/** Make the next view change of the game turn the world by the difference with this heading */
 	void xrAlignWorld(float referenceHeading);
 
 	/** Same, with the heading the user is currently looking at */
 	void xrAlignToGaze();
 
-	/** Direction the pointing controller aims at, in game angles */
+	/** Direction the pointing controller aims at, in game angles. False when there is no pointer. */
 	bool getXRPointerDirection(float &pitch, float &heading);
 #endif
 

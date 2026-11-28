@@ -48,6 +48,11 @@ static float wrap180(float angle) {
 	return angle;
 }
 
+static float wrap360(float angle) {
+	angle = fmodf(angle, 360.0f);
+	return angle < 0.0f ? angle + 360.0f : angle;
+}
+
 bool Scene::isXRActive() const {
 	return XR::isStereoActive();
 }
@@ -91,14 +96,36 @@ void Scene::applyHeadTracking(float &pitch, float &heading) {
 	XR::getHeadOrientation(headYaw, headPitch);
 
 	if (!_vm->_state->getCursorLocked()) {
-		heading = _xrYawOffset - headYaw;
+		limitXRView();
+		heading = wrap360(_xrYawOffset - headYaw);
 		pitch = headPitch;
 	}
 }
 
+void Scene::limitXRView() {
+	_xrPitchOffset = 0.0f;
+
+	float headYaw, headPitch;
+	if (!_vm->isXRPlantView() || _vm->_state->getCursorLocked() || !XR::getHeadOrientation(headYaw, headPitch))
+		return;
+
+	_xrPitchOffset = CLIP<float>(headPitch, _vm->_state->getMinPitch(), _vm->_state->getMaxPitch()) - headPitch;
+
+	// The allowed headings go from the minimum to the maximum, possibly through north
+	const float minHeading = _vm->_state->getMinHeading();
+	const float maxHeading = _vm->_state->getMaxHeading();
+	const float range = wrap360(maxHeading - minHeading);
+	const float position = wrap360(_xrYawOffset - headYaw - minHeading);
+	if (position > range) {
+		const float nearest = position - range < 360.0f - position ? maxHeading : minHeading;
+		_xrYawOffset = wrap180(nearest + headYaw);
+	}
+}
+
 bool Scene::getXRPointerDirection(float &pitch, float &heading) {
+	// There is no pointer inside a plant, the user aims by looking
 	float aimYaw, aimPitch;
-	if (!XR::isStereoActive() || !syncXR() || !XR::getAimOrientation(aimYaw, aimPitch))
+	if (!XR::isStereoActive() || _vm->isXRPlantView() || !syncXR() || !XR::getAimOrientation(aimYaw, aimPitch))
 		return false;
 
 	heading = _xrYawOffset - aimYaw;
@@ -109,7 +136,7 @@ bool Scene::getXRPointerDirection(float &pitch, float &heading) {
 void Myst3Engine::drawXRFrame() {
 	const bool panorama = _xrWorldMovie || (_state->getViewType() == kCube && !_xrTheater);
 
-	if (XR::consumeInventoryToggle() && panorama && !_xrWorldMovie && _scene->syncXR()) {
+	if (XR::consumeInventoryToggle() && panorama && !_xrWorldMovie && !isXRPlantView() && _scene->syncXR()) {
 		float headYaw, headPitch;
 		XR::getHeadOrientation(headYaw, headPitch);
 		_inventory->toggleXR(headPitch, _scene->getXRYawOffset() - headYaw);
@@ -121,6 +148,58 @@ void Myst3Engine::drawXRFrame() {
 		drawStereoPanorama();
 	else
 		XR::leaveStereo();
+}
+
+bool Myst3Engine::isXRPlantView() const {
+	// Only the plants of J'nanin and Edanna that can be aimed limit the camera
+	return !_xrWorldMovie && _state->getViewType() == kCube && _state->isCameraLimited();
+}
+
+void ScriptedMovie::drawXROverlay(const Common::Rect &frame) {
+	if (!_enabled || !_force2d || !_texture)
+		return;
+
+	// The position of the movie is relative to the game frame
+	const Common::Rect screenRect(
+			frame.left + _posU * frame.width() / Renderer::kOriginalWidth,
+			frame.top + _posV * frame.height() / Renderer::kFrameHeight,
+			frame.left + (_posU + _bink.getWidth()) * frame.width() / Renderer::kOriginalWidth,
+			frame.top + (_posV + _bink.getHeight()) * frame.height() / Renderer::kFrameHeight);
+	const Common::Rect textureRect(_bink.getWidth(), _bink.getHeight());
+
+	_vm->_gfx->drawTexturedRect2D(screenRect, textureRect, _texture, _transparency / 100.0f, _additiveBlending);
+}
+
+void Myst3Engine::drawXRPlantOverlay(int eye, int width, int height) {
+	// Fixed to the head, as wide as the usual 80 degree field of view of the game
+	const float halfWidth = tanf(Math::deg2rad(40.0f));
+	const float halfHeight = halfWidth * Renderer::kFrameHeight / Renderer::kOriginalWidth;
+
+	// Size it from the middle of the edges, to match between eyes when displays are angled
+	float centerX, centerY, left, right, top, unused;
+	if (!XR::projectFromHead(eye, 0.0f, 0.0f, centerX, centerY)
+			|| !XR::projectFromHead(eye, -halfWidth, 0.0f, left, unused)
+			|| !XR::projectFromHead(eye, halfWidth, 0.0f, right, unused)
+			|| !XR::projectFromHead(eye, 0.0f, halfHeight, unused, top))
+		return;
+
+	const float imageHalfWidth = (right - left) / 2;
+	const float imageHalfHeight = centerY - top;
+	const Common::Rect frame(
+			(int)((centerX - imageHalfWidth) * width), (int)((centerY - imageHalfHeight) * height),
+			(int)((centerX + imageHalfWidth) * width), (int)((centerY + imageHalfHeight) * height));
+
+	_gfx->selectTargetWindow(nullptr, false, false);
+	for (int i = _movies.size() - 1; i >= 0; i--)
+		_movies[i]->drawXROverlay(frame);
+
+	// Black out what is beyond the game frame
+	Common::Rect hole = frame;
+	hole.clip(width, height);
+	_gfx->drawRect2D(Common::Rect(0, 0, width, hole.top), 255, 0, 0, 0);
+	_gfx->drawRect2D(Common::Rect(0, hole.bottom, width, height), 255, 0, 0, 0);
+	_gfx->drawRect2D(Common::Rect(0, hole.top, hole.left, hole.bottom), 255, 0, 0, 0);
+	_gfx->drawRect2D(Common::Rect(hole.right, hole.top, width, hole.bottom), 255, 0, 0, 0);
 }
 
 bool Myst3Engine::shouldSkipTransitionForXR() const {
@@ -201,7 +280,9 @@ void Myst3Engine::drawStereoPanorama() {
 		return;
 
 	_scene->syncXR();
+	_scene->limitXRView();
 	const float yawOffset = _scene->getXRYawOffset();
+	const float pitchOffset = _scene->getXRPitchOffset();
 
 	static const float nearClip = 1.0f;
 	static const float farClip = 10000.0f;
@@ -220,7 +301,7 @@ void Myst3Engine::drawStereoPanorama() {
 				view.tanLeft * nearClip, view.tanRight * nearClip,
 				view.tanDown * nearClip, view.tanUp * nearClip,
 				nearClip, farClip);
-		Math::Matrix4 modelView(180.0f - heading, view.pitch, view.roll, Math::EO_YXZ);
+		Math::Matrix4 modelView(180.0f - heading, view.pitch + pitchOffset, view.roll, Math::EO_YXZ);
 		_gfx->setupCameraXR(projection, modelView);
 
 		// While a movie plays inside the panorama, everything around it is black
@@ -236,6 +317,9 @@ void Myst3Engine::drawStereoPanorama() {
 			if (_drawables[i]->is3D())
 				_gfx->renderDrawable(_drawables[i], _scene);
 		}
+
+		if (isXRPlantView())
+			drawXRPlantOverlay(eye, width, height);
 
 		_inventory->drawXR();
 

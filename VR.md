@@ -20,6 +20,12 @@ screen for a moment it moves in front of you, and clicking a thumbstick brings i
 there at once. To end up there again after quitting a game, enable "Return to
 the launcher when leaving a game" under Global Options, GUI.
 
+## Aimable plants
+
+Inside the Hearken Ferns and other plants you can aim, you aim by looking around,
+and pull the trigger to do what a click does in the original game. The view stops
+where the plant cannot turn any further.
+
 ## Video motion
 
 In Myst III, a video playing inside a panorama can move from where it starts to

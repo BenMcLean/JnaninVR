@@ -216,6 +216,21 @@ bool ensureEyeResources(Context &c) {
 	return true;
 }
 
+/** Project a direction in local space into the image of an eye. The vector is overwritten. */
+bool projectDirection(const Context &c, int eye, float *v, float &x, float &y) {
+	// Rotate into the eye space with the inverse eye orientation
+	rotateVector(conjugate(c.frame.eyeOrientation[eye]), v);
+	if (v[2] > -0.001f)
+		return false;
+
+	const EyeView &view = c.eyeViews[eye];
+	const float tx = v[0] / -v[2];
+	const float ty = v[1] / -v[2];
+	x = (tx - view.tanLeft) / (view.tanRight - view.tanLeft);
+	y = 1.0f - (ty - view.tanDown) / (view.tanUp - view.tanDown);
+	return true;
+}
+
 } // End of anonymous namespace
 
 void captureBackbuffer() {
@@ -366,18 +381,17 @@ bool projectAim(int eye, float &x, float &y) {
 	if (!g_ctx || g_ctx->state != kRunning || !g_ctx->controls.hasAim() || !g_ctx->frame.viewsValid)
 		return false;
 
-	// Rotate the aim direction into the eye space with the inverse eye orientation
 	float v[3] = { g_ctx->controls.aimDirection()[0], g_ctx->controls.aimDirection()[1], g_ctx->controls.aimDirection()[2] };
-	rotateVector(conjugate(g_ctx->frame.eyeOrientation[eye]), v);
-	if (v[2] > -0.001f)
+	return projectDirection(*g_ctx, eye, v, x, y);
+}
+
+bool projectFromHead(int eye, float tanRight, float tanUp, float &x, float &y) {
+	if (!g_ctx || g_ctx->state != kRunning || !g_ctx->frame.headValid || !g_ctx->frame.viewsValid)
 		return false;
 
-	const EyeView &view = g_ctx->eyeViews[eye];
-	const float tx = v[0] / -v[2];
-	const float ty = v[1] / -v[2];
-	x = (tx - view.tanLeft) / (view.tanRight - view.tanLeft);
-	y = 1.0f - (ty - view.tanDown) / (view.tanUp - view.tanDown);
-	return true;
+	float v[3] = { tanRight, tanUp, -1.0f };
+	rotateVector(g_ctx->frame.head.orientation, v);
+	return projectDirection(*g_ctx, eye, v, x, y);
 }
 
 bool getAimOrientation(float &yaw, float &pitch) {

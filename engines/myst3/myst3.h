@@ -178,10 +178,14 @@ public:
 #ifdef USE_JNANINVR
 	/** Transitions to and from panoramas are not drawn in the headset, the view just cuts */
 	bool shouldSkipTransitionForXR() const;
+
+	/** Whether the user is inside a plant, aiming it at the panorama */
+	bool isXRPlantView() const;
 #endif
 #ifdef USE_JNANINVR
 	void drawXRFrame();
 	void drawStereoPanorama();
+	void drawXRPlantOverlay(int eye, int width, int height);
 	bool beginXRMovie(bool changesNode);
 	void endXRMovie();
 #endif
