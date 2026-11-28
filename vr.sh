@@ -59,8 +59,7 @@ build)
 *)
 	[ "$1" != run ] || shift
 	build
-	# VR is off unless SCUMMVM_XR is set; the Linux OpenXR backend needs X11
 	# The GUI data files are not installed, so use the ones in the source tree
-	SCUMMVM_XR=1 SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-x11}" exec ./scummvm --themepath="$ROOT/gui/themes" "$@"
+	exec ./scummvm --themepath="$ROOT/gui/themes" "$@"
 	;;
 esac

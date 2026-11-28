@@ -35,7 +35,7 @@ namespace XR {
  */
 namespace Host {
 
-/** Whether the user asked for the headset to be used. */
+/** Whether to use the headset, true unless the user turned it off. */
 bool isRequested();
 
 /** Name of the backend the user asked for ("openxr", "cardboard"), or an empty string. */

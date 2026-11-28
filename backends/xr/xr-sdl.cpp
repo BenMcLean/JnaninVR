@@ -42,7 +42,8 @@ SDL_Window *g_window;
 } // End of anonymous namespace
 
 bool isRequested() {
-	return getenv("SCUMMVM_XR") != nullptr;
+	const char *value = getenv("SCUMMVM_XR");
+	return !value || strcmp(value, "0") != 0;
 }
 
 const char *getRequestedBackend() {

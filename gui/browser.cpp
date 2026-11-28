@@ -34,6 +34,10 @@
 
 #include "common/translation.h"
 
+#ifdef USE_JNANINVR
+#include "backends/xr/xr.h"
+#endif
+
 namespace GUI {
 
 enum {
@@ -89,6 +93,11 @@ int BrowserDialog::runModal() {
 #if defined(USE_SYSDIALOGS)
 	// Try to use the backend browser
 	Common::DialogManager *dialogManager = g_system->getDialogManager();
+#ifdef USE_JNANINVR
+	// A system dialog would open on the desktop, out of sight of the headset
+	if (XR::isSessionRunning())
+		dialogManager = nullptr;
+#endif
 	if (dialogManager) {
 		if (ConfMan.getBool("gui_browser_native", Common::ConfigManager::kApplicationDomain)) {
 			Common::DialogManager::DialogResult result = dialogManager->showFileBrowser(_title, _choice, _isDirBrowser);

@@ -27,6 +27,9 @@
 #include "backends/graphics/opengl/pipelines/shader.h"
 #include "backends/graphics/opengl/pipelines/libretro.h"
 #include "backends/graphics/opengl/shader.h"
+#ifdef USE_JNANINVR
+#include "backends/xr/xr.h"
+#endif
 #include "graphics/opengl/debug.h"
 
 #include "common/array.h"
@@ -748,6 +751,12 @@ void OpenGLGraphicsManager::updateScreen() {
 	GUI::Debugger *debugger = g_engine ? g_engine->getDebugger() : nullptr;
 	if (debugger)
 		debugger->onFrame();
+
+#ifdef USE_JNANINVR
+	// The headset shows a copy of the window, keep it current
+	if (XR::isSessionRunning() && !XR::isStereoActive())
+		_forceRedraw = true;
+#endif
 
 	// We only update the screen when there actually have been any changes.
 	if (   !_forceRedraw

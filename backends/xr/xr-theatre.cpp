@@ -30,10 +30,17 @@
 
 namespace XR {
 
+namespace {
+
+// How long the screen stays put while the user looks away from it
+const uint32 kFollowDelayMs = 1500;
+
+} // End of anonymous namespace
+
 const float Theatre::kDistance = 2.0f;
 const float Theatre::kWidth = 3.2f;
 
-Theatre::Theatre() : _tex(0), _fbo(0), _width(0), _height(0), _valid(false), _anchored(false) {
+Theatre::Theatre() : _tex(0), _fbo(0), _width(0), _height(0), _valid(false), _anchored(false), _lastSeenTicks(0) {
 	_pose.position[2] = -kDistance;
 }
 
@@ -92,19 +99,33 @@ void Theatre::capture(GLFuncs &gl) {
 	_valid = true;
 }
 
-void Theatre::anchor(const Pose *head) {
+void Theatre::follow(const Pose &head, uint32 now) {
+	float gaze[3] = { 0.0f, 0.0f, -1.0f };
+	rotateVector(head.orientation, gaze);
+
+	float u, v;
+	if (intersect(head.position, gaze, u, v))
+		_lastSeenTicks = now;
+
+	if (!_anchored || now - _lastSeenTicks >= kFollowDelayMs) {
+		anchor(head);
+		_lastSeenTicks = now;
+	}
+}
+
+void Theatre::anchor(const Pose &head) {
 	_anchored = true;
-	if (!head)
-		return;
 
 	float headYaw, headPitch, roll;
-	orientationToEuler(head->orientation, headYaw, headPitch, roll);
+	orientationToEuler(head.orientation, headYaw, headPitch, roll);
+	if (fabsf(headPitch) < radToDeg(atan2f(screenHeight() * 0.5f, kDistance)))
+		headPitch = 0.0f;
 	_pose.orientation = yawPitchQuat(headYaw, headPitch);
 
 	float forward[3] = { 0.0f, 0.0f, -1.0f };
 	rotateVector(_pose.orientation, forward);
 	for (int i = 0; i < 3; i++)
-		_pose.position[i] = head->position[i] + forward[i] * kDistance;
+		_pose.position[i] = head.position[i] + forward[i] * kDistance;
 }
 
 bool Theatre::intersect(const float *origin, const float *direction, float &u, float &v) const {

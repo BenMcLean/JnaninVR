@@ -194,8 +194,8 @@ bool closeFrame(Context &c) {
 		c.theatre.unanchor();
 	} else if (c.frame.shouldRender && c.theatre.hasImage()) {
 		mode = kSubmitTheatre;
-		if (!c.theatre.isAnchored())
-			c.theatre.anchor(c.frame.headValid ? &c.frame.head : nullptr);
+		if (c.frame.headValid)
+			c.theatre.follow(c.frame.head, g_system->getMillis(true));
 	}
 
 	c.frameOpen = false;

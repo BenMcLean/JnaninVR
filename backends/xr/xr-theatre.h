@@ -58,10 +58,10 @@ public:
 	/** Texture holding the captured window contents. */
 	GLuint texture() const { return _tex; }
 
-	/** Place the screen in front of the head, upright. Without a head pose the last placement is kept. */
-	void anchor(const Pose *head);
+	/** Place the screen if it has no place, or if the head has looked away from it for a while. */
+	void follow(const Pose &head, uint32 now);
+	/** Have the next follow() place the screen anew. */
 	void unanchor() { _anchored = false; }
-	bool isAnchored() const { return _anchored; }
 
 	const Pose &pose() const { return _pose; }
 	/** Size of the screen in the tracking space. */
@@ -72,12 +72,16 @@ public:
 	bool intersect(const float *origin, const float *direction, float &u, float &v) const;
 
 private:
+	/** Place the screen in front of the head, level unless it would be out of sight that way. */
+	void anchor(const Pose &head);
+
 	GLuint _tex, _fbo;
 	int _width, _height;
 	bool _valid;
 
 	Pose _pose;
 	bool _anchored;
+	uint32 _lastSeenTicks;
 };
 
 } // End of namespace XR

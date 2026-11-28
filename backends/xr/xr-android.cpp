@@ -77,7 +77,7 @@ void pushKey(Common::EventType type, Common::KeyCode code) {
 } // End of anonymous namespace
 
 bool isRequested() {
-	return ConfMan.hasKey("xr") && ConfMan.getBool("xr");
+	return !ConfMan.hasKey("xr") || ConfMan.getBool("xr");
 }
 
 const char *getRequestedBackend() {

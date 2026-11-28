@@ -160,6 +160,11 @@ void AndroidGraphicsManager::updateScreen() {
 	dynamic_cast<OSystem_Android *>(g_system)->getTouchControls().beforeDraw();
 
 	OpenGLGraphicsManager::updateScreen();
+
+#ifdef USE_JNANINVR
+	// The headset needs frames even when nothing is redrawn
+	XR::pump();
+#endif
 }
 
 void AndroidGraphicsManager::displayMessageOnOSD(const Common::U32String &msg) {
@@ -255,9 +260,6 @@ void AndroidGraphicsManager::refreshScreen() {
 	XR::captureBackbuffer();
 #endif
 	JNI::swapBuffers();
-#ifdef USE_JNANINVR
-	XR::pump();
-#endif
 }
 
 void AndroidGraphicsManager::applyTouchSettings() const {

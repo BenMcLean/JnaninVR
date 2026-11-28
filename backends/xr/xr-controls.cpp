@@ -61,7 +61,7 @@ Controls::Controls() : _activeHand(kHandRight), _buttonHeld(false), _lastMouseX(
 	_aimDir[0] = _aimDir[1] = _aimDir[2] = 0.0f;
 }
 
-void Controls::update(const InputState &input, const Theatre &theatre, bool stereoActive) {
+void Controls::update(const InputState &input, Theatre &theatre, bool stereoActive) {
 	for (int h = 0; h < kHandCount; h++) {
 		if (input.select[h] && !_selectDown[h] && !_buttonHeld)
 			_activeHand = h;
@@ -70,8 +70,12 @@ void Controls::update(const InputState &input, const Theatre &theatre, bool ster
 	if (input.inventoryPressed)
 		_inventoryPressed = true;
 
+	// A thumbstick click brings the theatre screen to the front
+	if (input.stickClicked && !stereoActive)
+		theatre.unanchor();
+
 	// Thumbstick turning: smooth, or snapped in steps. A click switches between the two.
-	if (input.stickClicked) {
+	if (input.stickClicked && stereoActive) {
 		_snapTurn = !_snapTurn;
 		_snapLatched = false;
 		debug(1, "XR: %s turning", _snapTurn ? "snap" : "smooth");
@@ -91,6 +95,12 @@ void Controls::update(const InputState &input, const Theatre &theatre, bool ster
 	} else if (fabsf(stick) > kTurnDeadZone) {
 		const float scaled = (fabsf(stick) - kTurnDeadZone) / (1.0f - kTurnDeadZone);
 		_pendingTurn += (stick > 0.0f ? 1.0f : -1.0f) * scaled * kSmoothTurnSpeed * elapsed;
+	}
+
+	// Only the stereo view turns and toggles the inventory, don't save these up for it
+	if (!stereoActive) {
+		_pendingTurn = 0.0f;
+		_inventoryPressed = false;
 	}
 
 	// Aim ray of the active hand

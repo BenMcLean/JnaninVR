@@ -40,8 +40,8 @@ struct Event;
  * Engines can additionally render stereo views themselves (see beginStereo()),
  * in which case the screen is replaced by the engine's views.
  *
- * Enabled at runtime by setting the SCUMMVM_XR environment variable (SDL)
- * or the "xr" configuration key (Android).
+ * Used by default, turned off by setting the SCUMMVM_XR environment variable
+ * to 0 (SDL) or the "xr" configuration key to false (Android).
  * The way frames reach the user is a XR::Backend (backends/xr/xr-backend.h),
  * the application side is XR::Host (backends/xr/xr-host.h).
  */

@@ -14,6 +14,12 @@ configures the tree; later ones only recompile what changed.
 | `./vr.sh run -d1`      | Build and launch with XR debug messages    |
 | `./vr.sh build`        | Build only                                 |
 
+The launcher and other menus are shown on a virtual screen in the headset: point
+a controller at it and pull the trigger to click. If you look away from the
+screen for a moment it moves in front of you, and clicking a thumbstick brings it
+there at once. To end up there again after quitting a game, enable "Return to
+the launcher when leaving a game" under Global Options, GUI.
+
 ## Video motion
 
 In Myst III, a video playing inside a panorama can move from where it starts to
@@ -48,7 +54,11 @@ covered by it.
 
 ## Troubleshooting
 
-- **Flat window only:** VR is enabled by the `SCUMMVM_XR` environment variable,
-  which `vr.sh` sets. Running `build-xr/scummvm` by hand does not.
+- **Flat window only:** every VR build, debug or release, starts in VR and falls
+  back to the window if that fails; the warnings in the terminal say why. Check
+  that `SCUMMVM_XR` is not set to `0`, and on Linux that `SDL_VIDEODRIVER` is
+  unset or `x11`.
+- **VR not wanted:** set the `SCUMMVM_XR` environment variable to `0`. On
+  Android, set `xr=false` in `scummvm.ini`.
 - **Configure options or dependencies changed:** delete `build-xr/` and run
   `./vr.sh` again.

@@ -82,7 +82,7 @@ class Controls {
 public:
 	Controls();
 
-	void update(const InputState &input, const Theatre &theatre, bool stereoActive);
+	void update(const InputState &input, Theatre &theatre, bool stereoActive);
 
 	/** The turn requested with the thumbstick since the last call, in degrees, positive to the right. */
 	float consumeTurn();

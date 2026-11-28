@@ -48,6 +48,9 @@
 #include "backends/mutex/sdl/sdl-mutex.h"
 #include "backends/timer/sdl/sdl-timer.h"
 #include "backends/graphics/surfacesdl/surfacesdl-graphics.h"
+#ifdef USE_JNANINVR
+#include "backends/xr/xr-host.h"
+#endif
 #ifdef USE_OPENGL
 #include "backends/graphics/openglsdl/openglsdl-graphics.h"
 #endif
@@ -337,6 +340,11 @@ void OSystem_SDL::initBackend() {
 		setupGraphicsModes();
 
 		Common::String gfxMode(ConfMan.get("gfx_mode"));
+#ifdef USE_JNANINVR
+		// Start with the manager for the headset, setGraphicsMode() sorts out the mode later
+		if (XR::Host::isRequested())
+			gfxMode.clear();
+#endif
 		// "normal" and "default" are a special case for the default graphics mode.
 		// See OSystem::setGraphicsMode(const char *name) implementation.
 		if (gfxMode.empty() || !gfxMode.compareToIgnoreCase("normal") || !gfxMode.compareToIgnoreCase("default")) {
@@ -621,6 +629,12 @@ void OSystem_SDL::initSDL() {
 #if !SDL_VERSION_ATLEAST(3, 0, 0)
 		if (ConfMan.hasKey("disable_sdl_parachute"))
 			sdlFlags |= SDL_INIT_NOPARACHUTE;
+#endif
+
+#if defined(USE_JNANINVR) && defined(SDL_VIDEO_DRIVER_X11) && !defined(WIN32)
+		// OpenXR needs an X11 window
+		if (XR::Host::isRequested() && getenv("DISPLAY"))
+			SDL_setenv("SDL_VIDEODRIVER", "x11", 0);
 #endif
 
 		// Initialize SDL (SDL Subsystems are initialized in the corresponding sdl managers)
@@ -970,6 +984,10 @@ Common::Path OSystem_SDL::getScreenshotsPath() {
 #ifdef USE_MULTIPLE_RENDERERS
 
 OSystem_SDL::GraphicsManagerType OSystem_SDL::getDefaultGraphicsManager() const {
+#if defined(USE_JNANINVR) && defined(USE_OPENGL)
+	if (XR::Host::isRequested())
+		return GraphicsManagerOpenGL;
+#endif
 	return GraphicsManagerSurfaceSDL;
 }
 
@@ -1019,6 +1037,12 @@ bool OSystem_SDL::setGraphicsMode(int mode, uint flags) {
 	if (mode < 0 || (uint)mode >= _graphicsModeIds.size()) {
 		return false;
 	}
+
+#if defined(USE_JNANINVR) && defined(USE_OPENGL)
+	// Only the OpenGL graphics manager can show the picture in the headset
+	if (XR::Host::isRequested() && mode < _firstMode[GraphicsManagerOpenGL])
+		mode = _defaultMode[GraphicsManagerOpenGL];
+#endif
 
 	// Very hacky way to set up the old graphics manager state, in case we
 	// switch from SDL->OpenGL or OpenGL->SDL.
